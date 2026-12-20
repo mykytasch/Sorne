@@ -9,8 +9,7 @@
 
 **Native desktop workspace for [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/quickstart): local folders, a continuous chat, a live colored diff, and checked GitHub Pull Requests — with the API cost shown on every reply. Works with any GitHub repository (Python, TypeScript/JS, Go, Rust, C#, C++, monorepos, docs, Unity/Unreal). Bring your own Anthropic key. Zero subscriptions. MIT.**
 
-![Sorne: projects and chats on the left, a continuous chat with per-reply API cost in the center, colored diff and PR inspector on the right](docs/screenshot.png)
-*Screenshot uses fictional demo data (`scripts/seed_demo.py`).*
+![Sorne — Spend your expiring $200 Anthropic API credits. Native macOS & Windows workspace for Claude Managed Agents.](docs/social-preview.png)
 
 ## Why I built this
 
@@ -56,6 +55,9 @@ Download the latest build from **[Releases](https://github.com/mykytasch/Sorne/r
 CLI (optional, source installs): `sorne --repo owner/repo --task "..."`, `sorne-init`, `sorne-set-github-token`. Phone access: `sorne-setup-tailscale` (macOS) or `tailscale serve --bg 8765` + a PIN in ⚙ Settings.
 
 ## What it does
+
+![Sorne: projects and chats on the left, a continuous chat with per-reply API cost in the center, colored diff and PR inspector on the right](docs/screenshot.png)
+*Screenshot uses fictional demo data (`scripts/seed_demo.py`).*
 
 - **Three-column workspace:** projects + chat history · a continuous chat · an inspector (changed files with a colored diff, environment, pull requests).
 - **Cost on every reply:** each agent reply shows *“This reply: $0.14 · Chat total: $0.23”* (the list-price cost reported by the API's usage events; actual credit/invoice deduction may differ).
