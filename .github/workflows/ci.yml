@@ -21,7 +21,7 @@ jobs:
         run: |
           SORNE_DEMO=1 SORNE_PORT=8799 python panel.py > panel.log 2>&1 &
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:8799/ > /dev/null && break; sleep 1; done
-          curl -sf http://127.0.0.1:8799/ | grep -q "<title>Sorne</title>"
+          curl -sf http://127.0.0.1:8799/ > /tmp/sorne_ui.html && grep -q "<title>Sorne</title>" /tmp/sorne_ui.html
           curl -sf http://127.0.0.1:8799/api/setup-status
           curl -sf http://127.0.0.1:8799/api/bootstrap > /dev/null
       - name: install.sh on a clean macOS runner

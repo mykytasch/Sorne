@@ -31,7 +31,7 @@ jobs:
           export SORNE_HOME="$RUNNER_TEMP/smoke" SORNE_DEMO=1 SORNE_PORT=8793
           dist/Sorne/Sorne.exe --serve > /dev/null 2>&1 &
           for i in $(seq 1 40); do curl -sf http://127.0.0.1:8793/ > /dev/null && break; sleep 1; done
-          curl -sf http://127.0.0.1:8793/ | grep -q "<title>Sorne</title>"
+          curl -sf http://127.0.0.1:8793/ > "$RUNNER_TEMP/ui.html" && grep -q "<title>Sorne</title>" "$RUNNER_TEMP/ui.html"
           curl -sf http://127.0.0.1:8793/api/setup-status
       - name: Build the installer (Inno Setup)
         shell: pwsh
