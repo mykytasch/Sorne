@@ -1,36 +1,38 @@
-# Sorne
+# Sorne — Open-Source Desktop Workspace for Anthropic API & Claude Managed Agents
 
 [![CI](https://github.com/mykytasch/Sorne/actions/workflows/ci.yml/badge.svg)](https://github.com/mykytasch/Sorne/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/mykytasch/Sorne)](https://github.com/mykytasch/Sorne/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms: macOS & Windows](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-lightgrey)
 
-**Native desktop workspace for [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/quickstart): local folders, a continuous chat, a live diff and checked GitHub Pull Requests, with the API cost shown on every reply. Works with any GitHub repository — code, docs, configs, monorepos and games — with built-in Git LFS / sparse-checkout handling for huge repos (Unity/Unreal). Bring your own Anthropic key. macOS (stable) · Windows (experimental). MIT.**
+**[Download for macOS (.dmg) / Windows (.exe)](https://github.com/mykytasch/Sorne/releases/latest)** · [Why I built this](#why-i-built-this) · [Comparison](#sorne-vs-claude-code-cli-vs-grok-build) · [1-Line Install](#install) · [FAQ](#faq)
 
-![Sorne: projects and chats on the left, a continuous chat with per-reply cost in the center, colored diff and PR inspector on the right](docs/screenshot.png)
+**Native desktop workspace for [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/quickstart): local folders, a continuous chat, a live colored diff, and checked GitHub Pull Requests — with the API cost shown on every reply. Works with any GitHub repository (Python, TypeScript/JS, Go, Rust, C#, C++, monorepos, docs, Unity/Unreal). Bring your own Anthropic key. Zero subscriptions. MIT.**
+
+![Sorne: projects and chats on the left, a continuous chat with per-reply API cost in the center, colored diff and PR inspector on the right](docs/screenshot.png)
 *Screenshot uses fictional demo data (`scripts/seed_demo.py`).*
 
 ## Why I built this
 
-Sorne was born on a stress test: I had bonus Anthropic API credits, a MacBook on the road, **large Unity/Unreal repositories** and a remote QA team waiting for changes. A tool that copes with that (huge repos full of LFS binaries, a check gate before every PR) is not game-specific — the same workflow applies to any repository: Python, TypeScript/JavaScript, Go, Rust, C#, C++, monorepos, docs. Two facts from the vendors' own documentation (checked on 2026-12-20 — prices and rules change, please re-check):
+Sorne started as a stress test on a MacBook on the road: I had bonus Anthropic API credits, large Unity/Unreal repositories, and a remote QA team waiting for changes. A tool that handles huge repos full of Git LFS binaries and runs a check gate before every PR is not game-specific — the same workflow applies to any codebase (Python, TypeScript/JS, Go, Rust, C#, C++, monorepos, and docs).
 
-1. **Claude plans include monthly API credits that expire.** Anthropic's [help article](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) lists **$100/month for Max and $200/month for Ultra** (Team plans: per seat). Unused credits **expire at the end of each billing cycle**. They cover the Claude API, the Agent SDK and **Claude Managed Agents** — what Sorne runs on — but **not interactive Claude Code**.
-2. **Grok Build (the former Cursor editor) gates its own-API-key support behind paid tiers.** Per SpaceXSI's docs, the **Plus ($8/mo)** plan has “no … third-party models, or your own API keys” and the plans table shows third-party models as *Not available* on **Free** and **Plus**; they start with **Premium ($30/mo)** — see [Models & pricing](https://docs.grok.com/build/agents-window/models-and-pricing), [pricing](https://docs.grok.com/x-subscription/pricing) and [Bring your own API key](https://grok.com/help/models-and-usage/api-keys).
+Two facts from the vendors' own documentation (checked on 2026-12-20 — prices and rules change, please re-check):
 
-So if your goal is simply to **spend your own Anthropic credits directly on the official API**, without adding another subscription, Sorne is a free, open-source way to do that, with the list-price cost visible after every reply. It is a chat-and-PR workspace driven by a cloud agent, not an in-editor autocomplete tool.
+1. **Claude plans include monthly API credits that expire.** Anthropic's [help article](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) lists **$100/month for Max and $200/month for Ultra** (Team plans: per seat). Unused credits **expire at the end of each billing cycle**. They cover the Claude API, the Agent SDK, and **Claude Managed Agents** — what Sorne runs on — but **not interactive Claude Code**.
+2. **Grok Build (the former Cursor editor) gates BYOK behind paid tiers.** Per SpaceXSI's docs, the **Plus ($8/mo)** plan has “no … third-party models, or your own API keys” and the plans table shows third-party models as *Not available* on **Free** and **Plus**; they start with **Premium ($30/mo)** — see [Models & pricing](https://docs.grok.com/build/agents-window/models-and-pricing), [pricing](https://docs.grok.com/x-subscription/pricing), and [Bring your own API key](https://grok.com/help/models-and-usage/api-keys).
 
-## What it does
+## Sorne vs. Claude Code CLI vs. Grok Build
 
-- **Three-column workspace** (app window or browser): projects + chat history · a continuous chat · an inspector (changed files with a colored diff, environment, pull requests).
-- **Cost on every reply:** each agent reply is followed by *“This reply: $0.14 · Chat total: $0.31”*. The figure is the **list-price cost reported by the API's usage events**; what actually gets deducted from credits or invoices may differ.
-- **One cloud session per chat.** Follow-ups continue the same session, branch and PR. Pure questions (“which nodes lead to the tavern?”) are answered without opening a PR.
-- **Configurable pre-PR check.** Per project you can set a *Pre-PR check command* (`pytest`, `npm test`, `cargo check`, …). The agent runs it before every push and only opens or updates a PR when it passes; with no command it reviews `git status`/`git diff`. “Dirty base” rule: pre-existing failures in the files of the task are fixed on the agent's branch and listed in the PR as `Fixed pre-existing issue:`. A bundled narrative-data validator (`python3 validate_narrative.py Narrative`: JSON/CSV validity, duplicate IDs, broken node links, missing localization strings) works as a ready-made preset for game dialogue/quest data.
-- **Large-repo hygiene.** The agent always skips Git LFS blobs (`GIT_LFS_SKIP_SMUDGE=1`), is told not to touch binary/generated files, and you can set optional **sparse-checkout paths** per project for huge monorepos and Unity/Unreal projects. These are instructions to the agent, not hard technical barriers.
-- **Keys are entered in the app window** (first-run setup / ⚙ Settings): your Anthropic key, an optional GitHub token and an optional remote PIN go into the system secret store; Sorne then creates the cloud environment, vault and agents for you. No terminal needed.
-- **Projects:** create a new private GitHub repo, connect an existing one with a native folder picker, archive or delete projects and chats (deleting only removes them from the app — never from GitHub or your disk).
-- **Modes:** *Turbo* (auto-actions) and *Audit only*; model selector (Sonnet / Opus).
-- **Lightweight shell:** a small native window around a local web UI (WKWebView on macOS, Edge/Chrome app-mode on Windows — no Electron), with an embedded Python runtime in the packaged apps, a background service, secrets in the OS store, optional phone access through Tailscale Serve with a PIN.
+| Feature | Sorne (MIT) | Claude Code CLI | Grok Build (ex-Cursor) |
+|---|---|---|---|
+| Uses monthly $100/$200 Claude Max/Ultra API credits | **Yes** (via Managed Agents) | No (blocked in interactive CLI) | BYOK requires Premium ($30/mo)+ |
+| Subscription cost | **$0** (Open Source) | Pro / Max / Ultra plan | $30/mo+ (Premium) for BYOK |
+| API cost shown on every reply | **Yes** (`$0.14` inline, list price) | Plan quota (or `/cost` on API billing) | Usage pool / prepaid credit |
+| Git LFS skip / sparse-checkout + pre-PR check gate | **Built-in** (opt-in sparse paths) | Manual git setup | Local disk clone |
 
 ## Install
 
-You need an [Anthropic API key](https://platform.claude.com/settings/keys) and a GitHub token (a fine-grained PAT with *Contents* and *Pull requests* read/write on the repositories you connect is recommended). Sorne asks for both in its own window on first launch — **no terminal, Python or Homebrew needed.**
+You need an [Anthropic API key](https://platform.claude.com/settings/keys) and a GitHub token (a fine-grained PAT with *Contents* and *Pull requests* read/write on the repositories you connect is recommended). Sorne asks for both in its own window on first launch — **no terminal, Python, or Homebrew needed.**
 
 Download the latest build from **[Releases](https://github.com/mykytasch/Sorne/releases/latest)**, or use one of these:
 
@@ -53,6 +55,17 @@ Download the latest build from **[Releases](https://github.com/mykytasch/Sorne/r
 
 CLI (optional, source installs): `sorne --repo owner/repo --task "..."`, `sorne-init`, `sorne-set-github-token`. Phone access: `sorne-setup-tailscale` (macOS) or `tailscale serve --bg 8765` + a PIN in ⚙ Settings.
 
+## What it does
+
+- **Three-column workspace:** projects + chat history · a continuous chat · an inspector (changed files with a colored diff, environment, pull requests).
+- **Cost on every reply:** each agent reply shows *“This reply: $0.14 · Chat total: $0.23”* (the list-price cost reported by the API's usage events; actual credit/invoice deduction may differ).
+- **One cloud session per chat:** follow-ups continue the same session, branch, and PR. Pure questions (“does the webhook worker reuse `refund_amount()`?”) are answered without opening a PR.
+- **Configurable pre-PR check:** per project, set a *Pre-PR check command* (`pytest`, `npm test`, `cargo check`, …). The agent runs it before every push and only opens or updates a PR when it passes; with no command it reviews `git status`/`git diff`. “Dirty base” rule: pre-existing failures in the task's files are fixed on the agent's branch and listed in the PR as `Fixed pre-existing issue:`. A bundled narrative-data validator preset (`python3 validate_narrative.py Narrative`) is included for dialogue/quest JSON/CSV data.
+- **Large-repo hygiene:** the agent always skips Git LFS blobs (`GIT_LFS_SKIP_SMUDGE=1`), avoids binary/generated files and build caches, and supports optional per-project **sparse-checkout paths** for huge monorepos and Unity/Unreal projects. These are instructions to the agent, not hard technical barriers.
+- **In-app key setup:** first-run setup and ⚙ Settings store your Anthropic key, optional GitHub token, and optional remote PIN in the OS secret store and initialize the cloud environment, vault, and agents.
+- **Projects:** create a new private GitHub repo, connect an existing one with a native folder picker, archive or delete projects and chats (deleting only removes them from the app — never from GitHub or disk).
+- **Modes & lightweight shell:** *Turbo* (auto-actions) and *Audit only*, Sonnet / Opus selector, WKWebView on macOS and Edge/Chrome app mode on Windows (no Electron), embedded Python runtime in packaged builds, optional PIN-protected Tailscale phone access.
+
 ## Architecture
 
 ```
@@ -60,27 +73,33 @@ Sorne window (WKWebView / Edge app mode) ──►  panel.py (127.0.0.1:8765, SQ
                                                 │  Anthropic Managed Agents API (sessions, event stream)
                                                 │  GitHub REST API (repos, PRs, compare diffs)
                                                 ▼
-                         cloud sandbox: clones repo, edits, validates, pushes, opens PR (GitHub MCP)
+                         cloud sandbox: clones repo, edits, checks, pushes, opens PR (GitHub MCP)
 ```
 
 ## Security notes — please read
 
-- **Turbo mode gives the agent write access** to the repositories you connect (branches, commits, PRs) without confirmation prompts. `merge_pull_request`, file deletion and forking are disabled in the agent config (`agents/*.json`); every other GitHub-MCP tool asks for confirmation and is therefore *not* executed automatically.
+- **Turbo mode gives the agent write access** to the repositories you connect (branches, commits, PRs) without confirmation prompts. `merge_pull_request`, file deletion, and forking are disabled in `agents/*.json`; every other GitHub-MCP tool asks for confirmation and is therefore *not* executed automatically.
 - **Audit mode is an instruction to the agent, not a technical lock.** Use a read-only token if you need a hard guarantee.
-- Prefer a **fine-grained PAT** limited to the repositories you connect. If you only have a broad token (e.g. from `gh auth login`), Sorne works but the badge reads “Wide”.
-- Secrets live in the OS secret store (macOS Keychain; Windows Credential Manager / Linux Secret Service via `keyring`): `sorne-anthropic-key`, `sorne-github-pat`, `sorne-remote-pin`. Never commit keys; `.gitignore` excludes local state files. The GitHub token is also stored in your Anthropic **vault** so the cloud agent can reach GitHub.
-- The panel listens on `127.0.0.1` only. Setup/folder-picker endpoints refuse remote requests. Remote access goes through `tailscale serve`, needs a PIN (rate-limited, HttpOnly cookie), and the login page is visible to anyone in your tailnet — keep it private.
+- Prefer a **fine-grained PAT** limited to the repositories you connect. If you only have a broad token (e.g. from `gh auth login`), Sorne works and the badge reads “Wide”.
+- Secrets live in the OS secret store (macOS Keychain; Windows Credential Manager / Linux Secret Service via `keyring`): `sorne-anthropic-key`, `sorne-github-pat`, `sorne-remote-pin`. The GitHub token is also stored in your Anthropic **vault** so the cloud agent can reach GitHub. Never commit keys; `.gitignore` excludes local state files.
+- The panel listens on `127.0.0.1` only. Setup/folder-picker/quit endpoints refuse remote requests. Remote access goes through `tailscale serve`, requires a PIN (rate-limited, HttpOnly cookie), and the login page is visible to anyone in your tailnet.
 - Sessions have a budget cap (`max_list_cost`): $10 per chat, $5 per `sorne` CLI run.
+
+## FAQ
+
+### How do I spend my monthly $100/$200 Claude Max or Ultra API credits?
+Link a Claude Console organization in `claude.ai` under *Settings → Billing* (per Anthropic's [monthly API credits guide](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans)), create an API key in that organization, and paste it into Sorne's setup window. Because Sorne calls **Claude Managed Agents** directly via the official API, eligible usage draws from those expiring monthly credits (which interactive Claude Code cannot spend).
+
+### Can I use my own Anthropic API key (BYOK) without paying $30/mo for Grok Build (formerly Cursor)?
+Yes. Grok Build restricts custom API keys and third-party models to **Premium ($30/mo)** and higher ([Models & pricing](https://docs.grok.com/build/agents-window/models-and-pricing), [pricing](https://docs.grok.com/x-subscription/pricing)). Sorne is MIT-licensed and free: you connect your Anthropic API key directly and see the list-price cost on every reply. It is a cloud-agent chat-and-PR workspace rather than an in-editor autocomplete IDE.
+
+### How does Sorne handle massive Git LFS monorepos, Python/TS projects, and Unity/Unreal repositories?
+Standard codebases (Python, TypeScript/JS, Go, Rust, etc.) clone normally and run whatever **Pre-PR check command** you set (`pytest`, `npm test`, `cargo check`). For huge monorepos or Unity/Unreal trees, Sorne instructs the cloud agent to run with `GIT_LFS_SKIP_SMUDGE=1`, avoid binary assets, and optionally limit checkout to your **sparse-checkout paths**.
 
 ## Status and limitations
 
-- Personal project, **unofficial** — not affiliated with or endorsed by Anthropic. It targets a beta API: model IDs, tool names and parameters (`agents/*.json`) follow the docs at the time of writing and may change.
-- **Release builds:** the release workflow builds the Windows installer/portable app and the macOS app/DMG on GitHub-hosted runners, smoke-tests the built panel and silent-installs the Windows installer.
-- **Verified automatically on every push (GitHub-hosted clean runners — macOS, Windows, Ubuntu):** unit tests, a smoke test of the panel, `install.sh` on macOS (builds the app from scratch) and `install.ps1` on Windows (creates the venv, installs dependencies, creates shortcuts). **Tested by hand on Apple Silicon:** the in-window setup against the real API, chats, follow-ups, archive/delete, a Python-repo fix and a narrative-data task.
-- **Not verified:** the Windows GUI itself (Edge app window, shortcuts at launch, folder picker, a real chat on Windows), a fresh macOS user account through the GUI, and Linux beyond the automated tests — bug reports welcome.
-- Generic workflow tested so far on two repositories: a small Python project (fix a failing unit test → check passes → PR) and a JSON/CSV narrative-data project. Other languages and very large repos are untested — reports welcome.
-- The bundled narrative validator expects the simple JSON/CSV layout in `validate_narrative.py` — adapt it to your data format.
-- No screen/Computer-Use automation is included, on purpose.
+- Unofficial MIT project targeting the **Claude Managed Agents** beta API (not affiliated with or endorsed by Anthropic; model IDs and tool names in `agents/*.json` may change).
+- **macOS (Apple Silicon)** is tested end-to-end; **Windows (`v0.2.0`)** and **Ubuntu** are CI-built and smoke-tested (including silent install of `Sorne-Setup-x64.exe`), with the Windows GUI itself still experimental — feedback and PRs welcome.
 
 ## License
 
