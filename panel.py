@@ -4,12 +4,12 @@ Serves a local web UI on 127.0.0.1 (default port 8765). Remote access only via `
 import hashlib, hmac, json, os, re, secrets, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import anthropic
-import secrets_store as sec, sorne_cloud as cloud
+import secrets_store as sec, sorne_cloud as cloud, prompts
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("SORNE_PORT", "8765"))
 ENV = dict(os.environ)
 if sys.platform != "win32": ENV["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin"), "/usr/bin", "/bin", os.environ.get("PATH", "")])
-CONF = {"favorites": [], "default_paths": "Narrative", "paths": {}}
+CONF = {"favorites": [], "default_paths": "", "paths": {}}
 _cp = os.path.expanduser("~/.config/sorne/projects.json")
 if os.path.exists(_cp): CONF.update(json.load(open(_cp)))
 def _secret(name, gen):
@@ -30,13 +30,13 @@ def get_pin():
 # ---------- database ----------
 LOCK = threading.RLock(); VER = [0]
 CONN = sqlite3.connect(os.path.join(HERE, "threads.db"), check_same_thread=False); CONN.row_factory = sqlite3.Row
-CONN.executescript("""CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, base TEXT DEFAULT 'main', local_path TEXT, paths TEXT, archived INTEGER DEFAULT 0);
+CONN.executescript("""CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, base TEXT DEFAULT 'main', local_path TEXT, paths TEXT, archived INTEGER DEFAULT 0, check_cmd TEXT);
 CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, repo TEXT, title TEXT, session_id TEXT, branch TEXT, pr TEXT DEFAULT '', mode TEXT DEFAULT 'turbo', model TEXT DEFAULT 'sonnet',
  cost INTEGER DEFAULT 0, status TEXT DEFAULT 'idle', diff TEXT DEFAULT '', created REAL, updated REAL, archived INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT, kind TEXT, text TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS seen(thread TEXT, eid TEXT, PRIMARY KEY(thread, eid));""")
-for tbl in ("projects", "threads"):
-    try: CONN.execute(f"ALTER TABLE {tbl} ADD COLUMN archived INTEGER DEFAULT 0"); CONN.commit()
+for tbl, col in (("projects", "archived INTEGER DEFAULT 0"), ("threads", "archived INTEGER DEFAULT 0"), ("projects", "check_cmd TEXT")):
+    try: CONN.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}"); CONN.commit()
     except sqlite3.OperationalError: pass
 def db(sql, args=()):
     with LOCK:
@@ -79,26 +79,16 @@ def refresh():
         time.sleep(30)
 # ---------- cloud session ----------
 def agent_id(model): return cloud.agent_id(HERE, model)
-VALIDATOR = open(os.path.join(HERE, "validate_narrative.py")).read()
 def first_prompt(t, proj, text):
-    paths = proj.get("paths") or CONF["paths"].get(t["repo"], CONF["default_paths"])
-    return f"""You are in a continuous chat with a game designer. Reply in the language the user writes in. If the request is a question or analysis (e.g. "which nodes lead to the tavern"), just answer from the files: no edits, no branches, no PR. If a change is needed, work in three phases: connectivity audit -> refactor (keeping schema and IDs) -> validator.
-Working branch of THIS chat: {t['branch']} (create it from a fresh origin/{proj['base']} on the first edit; in later messages keep committing to the same branch and update the same PR; never create new branches or PRs). Push only to it; the PR targets {proj['base']}.
-Environment: `export GIT_LFS_SKIP_SMUDGE=1`; for large repositories `git sparse-checkout set {' '.join(paths.split(','))}`. Do not touch binary assets.
-Validator: save it to /tmp/validate_narrative.py and run `python3 /tmp/validate_narrative.py <narrative dir>` BEFORE every push:
-```python
-{VALIDATOR}
-```
-Dirty-main rule: if the validator fails because of errors that existed BEFORE your edits in the files of the task, fix them minimally yourself and list them in the PR description as `Fixed pre-existing issue: <what and where>`. Open a PR only after VALIDATION OK. The PR description for QA must list affected quests/characters, changed state flags and a checklist of what to verify in a build.
-End every answer with a short report: what you checked, what you changed, the PR link, what can be done next; after the validator add a line `VALIDATION: OK|FAIL`.
----
-{text}"""
+    paths = proj.get("paths") if proj.get("paths") is not None else CONF["paths"].get(t["repo"], CONF["default_paths"])
+    return prompts.first_prompt(t["repo"], proj["base"], t["branch"], paths or "", proj.get("check_cmd") or "", text)
 AUDIT = "[AUDIT-ONLY MODE: do not write anything, do not commit, do not push, do not open or update a PR. Only read files and answer.]\n"
-def fmt_action(d):
+def fmt_action(d, check=""):
     name = d.get("name") or d.get("type", "").split(".")[-1]; inp = d.get("input") or {}
     if name == "bash":
         c = str(inp.get("command", ""))
-        return "✅ Running validator" if "python3 /tmp/validate_narrative.py" in c and "<<" not in c else "⌨️ " + c.replace("\n", " ")[:140]
+        is_check = (prompts.MARK_OK in c and "<<" not in c) or ("python3 /tmp/validate_narrative.py" in c and "<<" not in c)
+        return "✅ Running pre-PR check" if is_check else "⌨️ " + c.replace("\n", " ")[:140]
     arg = inp.get("path") or inp.get("file_path") or inp.get("pattern") or inp.get("query") or inp.get("title") or inp.get("branch") or ""
     n = name.lower(); ic = "🔀" if "pull" in n else "✏️" if any(k in n for k in ("edit", "write", "create", "push", "update")) else "📖"
     return f"{ic} {name} {str(arg)[:100]}".strip()
@@ -146,8 +136,8 @@ def turn(tid, text):
             elif ty in ("agent.tool_use", "agent.mcp_tool_use"): msg(tid, "action", fmt_action(d))
             elif ty in ("agent.tool_result", "agent.mcp_tool_result"):
                 s_ = json.dumps(d, ensure_ascii=False)
-                if "VALIDATION OK" in s_: msg(tid, "action", "✅ Validator: 0 errors")
-                elif "links to missing" in s_ or "duplicate id" in s_ or "invalid JSON" in s_ or "invalid CSV" in s_: msg(tid, "action", "⚠️ Validator found errors — the agent is fixing them")
+                if (prompts.MARK_OK in s_ and prompts.MARK_FAIL not in s_.split("echo")[-1]) or "VALIDATION OK" in s_: msg(tid, "action", "✅ Pre-PR check passed")
+                elif prompts.MARK_FAIL in s_.replace("|| echo " + prompts.MARK_FAIL, "") or "links to missing" in s_ or "duplicate id" in s_ or "invalid JSON" in s_ or "invalid CSV" in s_: msg(tid, "action", "⚠️ Pre-PR check failed — the agent is fixing it")
             elif ty == "session.usage":
                 try: db("UPDATE threads SET cost=MAX(cost,?) WHERE id=?", (int(d["usage"]["list_cost"]["amount"]), tid)); bump()
                 except Exception: pass
@@ -201,7 +191,7 @@ def run_setup(key, pat, pin):
         vault_pat = pat or (keychain(cloud.PAT) if not os.path.exists(os.path.join(HERE, ".vault_id")) else None) or (cloud.gh_token() if not os.path.exists(os.path.join(HERE, ".vault_id")) else None)
         cloud.cloud_init(HERE, key, vault_pat, prog)
         if pat: open(os.path.join(HERE, ".vault_sync"), "w").write(hashlib.sha256(pat.encode()).hexdigest())
-        global VALIDATOR; VALIDATOR = open(os.path.join(HERE, "validate_narrative.py")).read()
+
     except Exception as e: SETUP["error"] = str(e)[:300]
     finally: SETUP["busy"] = False; CACHE["status"] = status(); bump()
 # ---------- local folder ----------
@@ -334,6 +324,10 @@ class H(BaseHTTPRequestHandler):
             existed = bool(db("SELECT 1 FROM projects WHERE repo=?", (repo,)))
             db("INSERT OR IGNORE INTO projects(repo) VALUES(?)", (repo,)); db("UPDATE projects SET local_path=?, archived=0 WHERE repo=?", (path, repo)); bump()
             return self.js({"ok": 1, "repo": repo, "existed": existed})
+        if P == "/api/project/settings":
+            if not db("SELECT 1 FROM projects WHERE repo=?", (g("repo"),)): return self.js({"error": "no project"}, 404)
+            if not re.fullmatch(r"[\w./-]{1,100}", g("base") or "main"): return self.js({"error": "Invalid base branch"}, 400)
+            db("UPDATE projects SET check_cmd=?, paths=?, base=? WHERE repo=?", (g("check_cmd").strip()[:500] or None, g("paths").strip()[:300] or None, g("base").strip() or "main", g("repo"))); bump(); return self.js({"ok": 1})
         if P == "/api/project/path":
             if g("path") and not os.path.isdir(os.path.expanduser(g("path"))): return self.js({"error": "Folder not found"}, 400)
             db("UPDATE projects SET local_path=? WHERE repo=?", (os.path.expanduser(g("path")) or None, g("repo"))); bump(); return self.js({"ok": 1})

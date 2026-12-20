@@ -20,6 +20,7 @@ Need gh GitHub.cli
 # Shortcuts (Desktop + Start Menu) with the Sorne icon
 $ws = New-Object -ComObject WScript.Shell
 function Make-Shortcut($path) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
   $s = $ws.CreateShortcut($path); $s.TargetPath = Join-Path $dir "sorne.cmd"; $s.WorkingDirectory = $dir
   $s.IconLocation = Join-Path $dir "app\sorne.ico"; $s.WindowStyle = 7; $s.Description = "Sorne"; $s.Save()
 }

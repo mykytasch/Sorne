@@ -10,7 +10,10 @@ command -v gh >/dev/null  || brew install gh
 [ -d .venv ] || uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python anthropic keyring
 APPDIR="${SORNE_APP_DIR:-/Applications}"; BINDIR="${SORNE_BIN_DIR:-$HOME/.local/bin}"
-mkdir -p "$APPDIR"; ./app/build_app.sh "$APPDIR"
+mkdir -p "$APPDIR"
+if [ -d "$DIR/Sorne.app" ]; then   # release archive: prebuilt (ad-hoc signed, not notarized) app
+  rm -rf "$APPDIR/Sorne.app"; cp -R "$DIR/Sorne.app" "$APPDIR/"; xattr -dr com.apple.quarantine "$APPDIR/Sorne.app" 2>/dev/null || true
+else ./app/build_app.sh "$APPDIR"; fi
 mkdir -p "$BINDIR" "$HOME/Library/LaunchAgents" "$HOME/.config/sorne"
 for f in bin/sorne*; do ln -sf "$DIR/$f" "$BINDIR/$(basename "$f")"; done
 [ -f "$HOME/.config/sorne/projects.json" ] || cp projects.example.json "$HOME/.config/sorne/projects.json"
