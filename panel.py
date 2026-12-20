@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Sorne: chat threads on top of continuous Claude Managed Agents sessions.
+Serves a local web UI on 127.0.0.1 (default port 8765). Remote access only via `tailscale serve` + PIN."""
+import hashlib, hmac, json, os, re, secrets, sqlite3, subprocess, threading, time, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import anthropic
+HERE = os.path.dirname(os.path.abspath(__file__))
+PORT = int(os.environ.get("SORNE_PORT", "8765"))
+ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.path.expanduser('~/.local/bin')}:/usr/bin:/bin"}
+CONF = {"favorites": [], "default_paths": "Narrative", "paths": {}}
+_cp = os.path.expanduser("~/.config/sorne/projects.json")
+if os.path.exists(_cp): CONF.update(json.load(open(_cp)))
+def _secret(name, gen):
+    p = os.path.join(HERE, name)
+    if not os.path.exists(p): open(p, "w").write(gen()); os.chmod(p, 0o600)
+    return open(p).read().strip()
+TOKEN = _secret(".panel_token", lambda: secrets.token_urlsafe(16))
+COOKIE = hmac.new(_secret(".cookie_secret", lambda: secrets.token_hex(32)).encode(), b"nm1", hashlib.sha256).hexdigest()
+FAILS, PINC = [], {"v": None, "at": 0}
+def run(*a, t=60, cwd=None):
+    try: return subprocess.run(a, capture_output=True, text=True, env=ENV, timeout=t, cwd=cwd)
+    except Exception: return subprocess.CompletedProcess(a, 1, "", "")
+def sh(*a, **k): return run(*a, **k).stdout
+def keychain(name): return run("security", "find-generic-password", "-s", name, "-w").stdout.strip() or None
+def get_pin():
+    if time.time() - PINC["at"] > 30: PINC["v"] = keychain("sorne-remote-pin"); PINC["at"] = time.time()
+    return PINC["v"]
+# ---------- database ----------
+LOCK = threading.RLock(); VER = [0]
+CONN = sqlite3.connect(os.path.join(HERE, "threads.db"), check_same_thread=False); CONN.row_factory = sqlite3.Row
+CONN.executescript("""CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, base TEXT DEFAULT 'main', local_path TEXT, paths TEXT, archived INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, repo TEXT, title TEXT, session_id TEXT, branch TEXT, pr TEXT DEFAULT '', mode TEXT DEFAULT 'turbo', model TEXT DEFAULT 'sonnet',
+ cost INTEGER DEFAULT 0, status TEXT DEFAULT 'idle', diff TEXT DEFAULT '', created REAL, updated REAL, archived INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT, kind TEXT, text TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS seen(thread TEXT, eid TEXT, PRIMARY KEY(thread, eid));""")
+for tbl in ("projects", "threads"):
+    try: CONN.execute(f"ALTER TABLE {tbl} ADD COLUMN archived INTEGER DEFAULT 0"); CONN.commit()
+    except sqlite3.OperationalError: pass
+def db(sql, args=()):
+    with LOCK:
+        cur = CONN.execute(sql, args); CONN.commit(); return [dict(r) for r in cur.fetchall()]
+def bump(): VER[0] += 1
+for f in CONF["favorites"]: db("INSERT OR IGNORE INTO projects(repo) VALUES(?)", (f,))
+db("UPDATE threads SET status='idle' WHERE status='running'")
+def msg(tid, kind, text): db("INSERT INTO messages(thread,kind,text,ts) VALUES(?,?,?,?)", (tid, kind, text, time.time())); db("UPDATE threads SET updated=? WHERE id=?", (time.time(), tid)); bump()
+# ---------- GitHub / status cache ----------
+CACHE = {"repos": [], "prs": [], "status": {}}
+DEMO = bool(os.environ.get("SORNE_DEMO"))  # screenshot/demo mode: fake status, no GitHub calls
+def status():
+    if DEMO: return {"keychain": "OK", "github": "Fine-grained", "tailscale": "Online", "url": "https://my-mac.tailnet.ts.net/"}
+    st = {"keychain": "OK" if keychain("sorne-anthropic-key") else "Fallback"}
+    pat = keychain("sorne-github-pat") or ""
+    sp = os.path.join(HERE, ".vault_sync"); sync = open(sp).read().strip() if os.path.exists(sp) else ""
+    st["github"] = ("Fine-grained" if sync == hashlib.sha256(pat.encode()).hexdigest() else "Fine-grained (Vault not updated)") if pat.startswith("github_pat_") else "Wide"
+    ts = next((p for p in ("/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale") if os.path.exists(p)), None)
+    st["tailscale"], st["url"] = "Offline", ""
+    if ts:
+        try:
+            d = json.loads(sh(ts, "status", "--json") or "{}")
+            if d.get("BackendState") == "Running":
+                st["tailscale"] = "Online" if str(PORT) in sh(ts, "serve", "status") else "Online (serve off)"; st["url"] = "https://" + d["Self"]["DNSName"].rstrip(".") + "/"
+        except Exception: pass
+    return st
+def refresh():
+    n = 0
+    while not DEMO:
+        try:
+            repos = [r["nameWithOwner"] for r in json.loads(sh("gh", "repo", "list", "--limit", "100", "--json", "nameWithOwner") or "[]")]
+            if repos: CACHE["repos"] = repos
+            prs = []
+            for p in db("SELECT repo FROM projects WHERE archived=0"):
+                for x in json.loads(sh("gh", "pr", "list", "-R", p["repo"], "--search", "head:sorne/", "--state", "all", "--limit", "10", "--json", "url,title,state,number,headRefName") or "[]"): x["repo"] = p["repo"]; prs.append(x)
+            CACHE["prs"] = prs
+            if n % 2 == 0: CACHE["status"] = status()
+            n += 1; bump()
+        except Exception: pass
+        time.sleep(30)
+# ---------- cloud session ----------
+def agent_id(model):
+    lock = json.load(open(os.path.join(HERE, "claude-lock.json")))["resources"]
+    return lock["./sorne-agent-opus.md" if model == "opus" else "./sorne-agent.md"]["id"]
+VALIDATOR = open(os.path.join(HERE, "validate_narrative.py")).read()
+def first_prompt(t, proj, text):
+    paths = proj.get("paths") or CONF["paths"].get(t["repo"], CONF["default_paths"])
+    return f"""You are in a continuous chat with a game designer. Reply in the language the user writes in. If the request is a question or analysis (e.g. "which nodes lead to the tavern"), just answer from the files: no edits, no branches, no PR. If a change is needed, work in three phases: connectivity audit -> refactor (keeping schema and IDs) -> validator.
+Working branch of THIS chat: {t['branch']} (create it from a fresh origin/{proj['base']} on the first edit; in later messages keep committing to the same branch and update the same PR; never create new branches or PRs). Push only to it; the PR targets {proj['base']}.
+Environment: `export GIT_LFS_SKIP_SMUDGE=1`; for large repositories `git sparse-checkout set {' '.join(paths.split(','))}`. Do not touch binary assets.
+Validator: save it to /tmp/validate_narrative.py and run `python3 /tmp/validate_narrative.py <narrative dir>` BEFORE every push:
+```python
+{VALIDATOR}
+```
+Dirty-main rule: if the validator fails because of errors that existed BEFORE your edits in the files of the task, fix them minimally yourself and list them in the PR description as `Fixed pre-existing issue: <what and where>`. Open a PR only after VALIDATION OK. The PR description for QA must list affected quests/characters, changed state flags and a checklist of what to verify in a build.
+End every answer with a short report: what you checked, what you changed, the PR link, what can be done next; after the validator add a line `VALIDATION: OK|FAIL`.
+---
+{text}"""
+AUDIT = "[AUDIT-ONLY MODE: do not write anything, do not commit, do not push, do not open or update a PR. Only read files and answer.]\n"
+def fmt_action(d):
+    name = d.get("name") or d.get("type", "").split(".")[-1]; inp = d.get("input") or {}
+    if name == "bash":
+        c = str(inp.get("command", ""))
+        return "✅ Running validator" if "python3 /tmp/validate_narrative.py" in c and "<<" not in c else "⌨️ " + c.replace("\n", " ")[:140]
+    arg = inp.get("path") or inp.get("file_path") or inp.get("pattern") or inp.get("query") or inp.get("title") or inp.get("branch") or ""
+    n = name.lower(); ic = "🔀" if "pull" in n else "✏️" if any(k in n for k in ("edit", "write", "create", "push", "update")) else "📖"
+    return f"{ic} {name} {str(arg)[:100]}".strip()
+def files_of(diff):
+    out, cur = [], None
+    for l in diff.splitlines():
+        if l.startswith("diff --git"): cur = {"file": l.split(" b/")[-1], "add": 0, "del": 0}; out.append(cur)
+        elif cur and l.startswith("+") and not l.startswith("+++"): cur["add"] += 1
+        elif cur and l.startswith("-") and not l.startswith("---"): cur["del"] += 1
+    return out
+def fetch_diff(tid):
+    t = db("SELECT * FROM threads WHERE id=?", (tid,))[0]; p = db("SELECT base FROM projects WHERE repo=?", (t["repo"],))
+    if not t["branch"]: return
+    for _ in range(3):
+        d = sh("gh", "api", "-H", "Accept: application/vnd.github.diff", f"repos/{t['repo']}/compare/{p[0]['base'] if p else 'main'}...{t['branch']}")
+        if d.strip(): db("UPDATE threads SET diff=? WHERE id=?", (d[:300000], tid)); return
+        time.sleep(1.5)
+def client(): return anthropic.Anthropic(api_key=keychain("sorne-anthropic-key"))
+def turn(tid, text):
+    t = db("SELECT * FROM threads WHERE id=?", (tid,))[0]; proj = db("SELECT * FROM projects WHERE repo=?", (t["repo"],))[0]; cost0 = t["cost"]
+    db("UPDATE threads SET status='running' WHERE id=?", (tid,)); bump()
+    try:
+        c = client(); sid = t["session_id"]; prefix = AUDIT if t["mode"] == "audit" else ""
+        if not sid:
+            pat = keychain("sorne-github-pat") or run("gh", "auth", "token").stdout.strip()
+            s = c.beta.sessions.create(agent=agent_id(t["model"]), environment_id=open(os.path.join(HERE, ".environment_id")).read().strip(),
+                vault_ids=[open(os.path.join(HERE, ".vault_id")).read().strip()], title=t["title"][:100],
+                budget={"type": "limit", "max_list_cost": {"amount": "1000", "currency": "USD"}},
+                resources=[{"type": "github_repository", "url": f"https://github.com/{t['repo']}", "authorization_token": pat, "checkout": {"type": "branch", "name": proj["base"]}}],
+                initial_events=[{"type": "user.message", "content": [{"type": "text", "text": prefix + first_prompt(t, proj, text)}]}])
+            sid = s.id; db("UPDATE threads SET session_id=? WHERE id=?", (sid, tid))
+        else:
+            c.beta.sessions.events.send(sid, events=[{"type": "user.message", "content": [{"type": "text", "text": prefix + text}]}])
+        seen = {r["eid"] for r in db("SELECT eid FROM seen WHERE thread=?", (tid,))}; deadline = time.time() + 1800
+        for ev in c.beta.sessions.events.stream(sid):
+            d = ev.model_dump(mode="json"); eid = d.get("id"); ty = d.get("type", "")
+            if eid in seen: continue
+            if eid: db("INSERT OR IGNORE INTO seen VALUES(?,?)", (tid, eid))
+            if ty == "agent.message":
+                txt = "".join(b.get("text", "") for b in d.get("content", []) if isinstance(b, dict))
+                if txt.strip():
+                    msg(tid, "agent", txt)
+                    m = re.findall(r"https://github\.com/\S+?/pull/\d+", txt)
+                    if m: db("UPDATE threads SET pr=? WHERE id=?", (m[-1], tid))
+            elif ty in ("agent.tool_use", "agent.mcp_tool_use"): msg(tid, "action", fmt_action(d))
+            elif ty in ("agent.tool_result", "agent.mcp_tool_result"):
+                s_ = json.dumps(d, ensure_ascii=False)
+                if "VALIDATION OK" in s_: msg(tid, "action", "✅ Validator: 0 errors")
+                elif "links to missing" in s_ or "duplicate id" in s_ or "invalid JSON" in s_ or "invalid CSV" in s_: msg(tid, "action", "⚠️ Validator found errors — the agent is fixing them")
+            elif ty == "session.usage":
+                try: db("UPDATE threads SET cost=MAX(cost,?) WHERE id=?", (int(d["usage"]["list_cost"]["amount"]), tid)); bump()
+                except Exception: pass
+            elif ty == "session.error": msg(tid, "system", "Session error: " + json.dumps(d.get("error", d), ensure_ascii=False)[:300])
+            elif ty == "session.status_terminated": msg(tid, "system", "Session terminated"); break
+            elif ty == "session.status_idle":
+                sr = (d.get("stop_reason") or {}).get("type")
+                if sr == "requires_action": msg(tid, "system", "The agent is waiting for confirmation of an action blocked by policy (e.g. merge). It is not executed automatically.")
+                break
+            if time.time() > deadline: msg(tid, "system", "Turn timed out (30 min)"); break
+    except Exception as e: msg(tid, "system", f"Error: {str(e)[:300]}")
+    finally:
+        try: c1 = db("SELECT cost FROM threads WHERE id=?", (tid,))[0]["cost"]; msg(tid, "cost", f"{max(c1 - cost0, 0)}|{c1}")
+        except Exception: pass
+        db("UPDATE threads SET status='idle' WHERE id=?", (tid,))
+        try: fetch_diff(tid)
+        except Exception: pass
+        bump()
+TR = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя", "a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh sch _ y _ e yu ya".split()))  # transliteration for branch slugs
+def slugify(t):
+    w = re.findall(r"\w+", t.lower())[:4]
+    return (re.sub(r"[^a-z0-9-]", "", "-".join("".join(TR.get(c, c) for c in x) for x in w))[:30].strip("-")) or "chat"
+# ---------- local folder ----------
+def local_info(path, branch):
+    if not path or not os.path.isdir(path): return {"exists": False}
+    g = lambda *a: run("git", "-C", path, *a).stdout.strip()
+    info = {"exists": True, "current": g("rev-parse", "--abbrev-ref", "HEAD"), "dirty": bool(g("status", "--porcelain")), "git": bool(g("rev-parse", "--git-dir"))}
+    if branch and info["git"]:
+        cnt = g("rev-list", "--left-right", "--count", f"HEAD...origin/{branch}").split()
+        if len(cnt) == 2: info["ahead"], info["behind"] = cnt
+    return info
+def sync_local(path, branch):
+    if not os.path.isdir(os.path.join(path, ".git")): return "Not a git folder"
+    f = run("git", "-C", path, "fetch", "origin", branch, t=120)
+    if f.returncode: return "fetch failed: " + f.stderr[-200:]
+    if run("git", "-C", path, "status", "--porcelain").stdout.strip(): return "Fetched. Local changes are uncommitted — branch switch skipped."
+    has = run("git", "-C", path, "rev-parse", "--verify", branch).returncode == 0
+    r = run("git", "-C", path, "checkout", branch) if has else run("git", "-C", path, "checkout", "-b", branch, "--track", f"origin/{branch}")
+    if r.returncode: return "checkout failed: " + r.stderr[-200:]
+    m = run("git", "-C", path, "merge", "--ff-only", f"origin/{branch}")
+    return "Synced with the agent branch" if m.returncode == 0 else "merge --ff-only failed: " + m.stderr[-200:]
+# ---------- HTTP ----------
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, body, code=200, ct="text/html"):
+        b = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code); self.send_header("Content-Type", ct + ("" if "svg" in ct else "; charset=utf-8")); self.end_headers(); self.wfile.write(b)
+    def js(self, o, code=200): self.out(json.dumps(o, ensure_ascii=False), code, "application/json")
+    def host_ok(self): h = self.headers.get("Host", "").split(":")[0]; return h in ("127.0.0.1", "localhost") or h.endswith(".ts.net")
+    def remote(self): return self.headers.get("Host", "").split(":")[0].endswith(".ts.net")
+    def authed(self):
+        if not self.remote(): return True
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "nm_auth" and hmac.compare_digest(v, COOKIE): return True
+        return False
+    def pin_page(self, msg="", code=401):
+        self.out(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><body style='background:#0d0e11;color:#e6e6e6;font:16px -apple-system,sans-serif;display:grid;place-items:center;height:100vh;margin:0'><form method=post action=/pin style='display:grid;gap:10px;width:260px'><b>SORNE</b><input name=pin type=password placeholder=PIN autofocus style='padding:10px;border-radius:8px;border:1px solid #333;background:#16181d;color:#fff'><button style='padding:10px;border:0;border-radius:8px;background:#3b82f6;color:#fff'>Sign in</button><span style='color:#f87171;font-size:13px'>{msg}</span></form>", code)
+    def do_GET(self):
+        if not self.host_ok(): return self.out("bad host", 403)
+        if not self.authed(): return self.pin_page("Remote access: enter your PIN" if get_pin() else "No PIN set on the Mac (run sorne-setup-tailscale) — remote access is closed")
+        u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
+        if u.path == "/api/bootstrap":
+            return self.js({"projects": db("SELECT * FROM projects"), "threads": db("SELECT id,repo,title,branch,pr,status,cost,mode,model,updated,archived FROM threads ORDER BY updated DESC"),
+                            "prs": CACHE["prs"], "status": CACHE["status"], "repos": CACHE["repos"], "qr": os.path.exists(os.path.join(HERE, "qr.svg"))})
+        if u.path == "/api/thread":
+            r = db("SELECT * FROM threads WHERE id=?", (q.get("id", [""])[0],))
+            if not r: return self.js({"error": "no thread"}, 404)
+            t = r[0]; p = (db("SELECT * FROM projects WHERE repo=?", (t["repo"],)) or [{}])[0]
+            return self.js({"thread": {k: v for k, v in t.items() if k != "diff"}, "messages": db("SELECT kind,text,ts FROM messages WHERE thread=? ORDER BY id", (t["id"],)), "files": files_of(t["diff"]), "diff": t["diff"], "project": p, "local": local_info(p.get("local_path"), t["branch"])})
+        if u.path == "/qr.svg":
+            p = os.path.join(HERE, "qr.svg"); return self.out(open(p, "rb").read(), ct="image/svg+xml") if os.path.exists(p) else self.out("", 404)
+        if u.path == "/manifest.json": return self.js({"name": "Narrative", "short_name": "Narrative", "start_url": "/", "display": "standalone", "background_color": "#0d0e11", "theme_color": "#0d0e11"})
+        if u.path == "/events":
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-cache"); self.end_headers(); last = -1
+            try:
+                while True:
+                    if VER[0] != last: self.wfile.write(b"data: u\n\n"); self.wfile.flush(); last = VER[0]
+                    time.sleep(0.7)
+            except Exception: return
+        self.out(open(os.path.join(HERE, "ui.html"), encoding="utf-8").read().replace("%%TOKEN%%", json.dumps(TOKEN)))
+    def do_POST(self):
+        if not self.host_ok(): return self.out("bad host", 403)
+        f = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()); g = lambda k: f.get(k, [""])[0]
+        if self.path == "/pin":
+            now = time.time(); FAILS[:] = [x for x in FAILS if now - x < 300]
+            if len(FAILS) >= 5: return self.pin_page("Too many attempts, wait 5 minutes", 429)
+            pin = get_pin()
+            if not self.remote() or not pin or not hmac.compare_digest(g("pin").encode(), pin.encode()): FAILS.append(now); return self.pin_page("Wrong PIN" if pin else "No PIN set on the Mac")
+            self.send_response(303); self.send_header("Location", "/"); self.send_header("Set-Cookie", f"nm_auth={COOKIE}; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000; Path=/"); self.end_headers(); return
+        if not self.authed(): return self.out("auth required", 401)
+        if g("t") != TOKEN: return self.out("forbidden", 403)
+        P = self.path; tid = g("id")
+        th = (db("SELECT * FROM threads WHERE id=?", (tid,)) or [None])[0] if tid else None
+        if P == "/api/project/add":
+            r = g("repo")
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", r): return self.js({"error": "Expected owner/repo"}, 400)
+            db("INSERT OR IGNORE INTO projects(repo) VALUES(?)", (r,)); bump(); return self.js({"ok": 1})
+        if P in ("/api/project/archive", "/api/project/delete"):
+            if db("SELECT 1 FROM threads WHERE repo=? AND status='running'", (g("repo"),)): return self.js({"error": "A chat in this project is still running"}, 409)
+            if P.endswith("archive"): db("UPDATE projects SET archived=? WHERE repo=?", (1 if g("v") == "1" else 0, g("repo")))
+            else:
+                for x in db("SELECT id FROM threads WHERE repo=?", (g("repo"),)): db("DELETE FROM messages WHERE thread=?", (x["id"],)); db("DELETE FROM seen WHERE thread=?", (x["id"],))
+                db("DELETE FROM threads WHERE repo=?", (g("repo"),)); db("DELETE FROM projects WHERE repo=?", (g("repo"),))
+            bump(); return self.js({"ok": 1})
+        if P == "/api/project/create":
+            name = g("name").strip(); path = os.path.expanduser(g("path")).rstrip("/")
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", name): return self.js({"error": "Name: Latin letters, digits, - _ ."}, 400)
+            login = sh("gh", "api", "user", "-q", ".login").strip()
+            if not login: return self.js({"error": "gh is not authenticated"}, 400)
+            repo = f"{login}/{name}"
+            if db("SELECT 1 FROM projects WHERE repo=?", (repo,)): return self.js({"error": "This project already exists"}, 400)
+            r = run("gh", "repo", "create", repo, "--private", "--add-readme", t=120)
+            if r.returncode: return self.js({"error": "GitHub: " + (r.stderr.strip()[-200:] or "could not create the repository")}, 400)
+            base = sh("gh", "repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name").strip() or "main"
+            note = "Created private repository " + repo
+            if path:
+                url = f"https://github.com/{repo}.git"
+                if not os.path.exists(path) or (os.path.isdir(path) and not os.listdir(path)):
+                    c = run("gh", "repo", "clone", repo, path, t=120); note += " and cloned it into the folder" if c.returncode == 0 else "; clone failed: " + c.stderr[-120:]
+                elif os.path.isdir(os.path.join(path, ".git")):
+                    if not run("git", "-C", path, "remote", "get-url", "origin").stdout.strip(): run("git", "-C", path, "remote", "add", "origin", url); note += "; added remote origin (folder contents were NOT pushed)"
+                    else: note += "; the folder already has an origin — left unchanged"
+                elif os.path.isdir(path): note += "; folder is not empty and not a git repo — linked without cloning or pushing files"
+            db("INSERT INTO projects(repo,base,local_path) VALUES(?,?,?)", (repo, base, path or None)); bump()
+            return self.js({"ok": 1, "repo": repo, "note": note})
+        if P == "/api/project/connect":
+            path = os.path.expanduser(g("path")).rstrip("/")
+            if not os.path.isdir(path): return self.js({"error": "Folder not found"}, 400)
+            url = run("git", "-C", path, "remote", "get-url", "origin").stdout.strip()
+            m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+            repo = m.group(1) if m else g("repo")
+            if not repo or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo): return self.js({"need_repo": True, "path": path, "error": "This folder has no GitHub origin remote — pick a repository manually"}, 200)
+            existed = bool(db("SELECT 1 FROM projects WHERE repo=?", (repo,)))
+            db("INSERT OR IGNORE INTO projects(repo) VALUES(?)", (repo,)); db("UPDATE projects SET local_path=?, archived=0 WHERE repo=?", (path, repo)); bump()
+            return self.js({"ok": 1, "repo": repo, "existed": existed})
+        if P == "/api/project/path":
+            if g("path") and not os.path.isdir(os.path.expanduser(g("path"))): return self.js({"error": "Folder not found"}, 400)
+            db("UPDATE projects SET local_path=? WHERE repo=?", (os.path.expanduser(g("path")) or None, g("repo"))); bump(); return self.js({"ok": 1})
+        if P == "/api/new":
+            if not db("SELECT 1 FROM projects WHERE repo=?", (g("repo"),)): return self.js({"error": "no project"}, 400)
+            i = secrets.token_hex(4); db("INSERT INTO threads(id,repo,title,created,updated,model) VALUES(?,?,?,?,?,?)", (i, g("repo"), "New chat", time.time(), time.time(), g("model") or "sonnet")); bump(); return self.js({"id": i})
+        if not th: return self.js({"error": "no thread"}, 404)
+        if P == "/api/send":
+            text = g("text").strip()
+            if not text: return self.js({"error": "empty"}, 400)
+            if th["status"] == "running": return self.js({"error": "busy"}, 409)
+            if g("mode") in ("turbo", "audit"): db("UPDATE threads SET mode=? WHERE id=?", (g("mode"), tid))
+            if not th["session_id"]:
+                if g("model") in ("sonnet", "opus"): db("UPDATE threads SET model=? WHERE id=?", (g("model"), tid))
+                db("UPDATE threads SET title=?, branch=? WHERE id=?", (text[:60], f"sorne/{slugify(text)}-{secrets.token_hex(3)}", tid))
+            db("UPDATE threads SET status='running', archived=0 WHERE id=?", (tid,)); msg(tid, "user", text)
+            threading.Thread(target=turn, args=(tid, text), daemon=True).start(); return self.js({"ok": 1})
+        if P == "/api/stop":
+            if th["session_id"]:
+                try: client().beta.sessions.events.send(th["session_id"], events=[{"type": "user.interrupt"}]); msg(tid, "system", "Stop requested")
+                except Exception as e: msg(tid, "system", f"Could not stop: {e}")
+            return self.js({"ok": 1})
+        if P == "/api/mode":
+            db("UPDATE threads SET mode=? WHERE id=?", (g("mode") if g("mode") in ("turbo", "audit") else "turbo", tid)); bump(); return self.js({"ok": 1})
+        if P == "/api/thread/archive":
+            if th["status"] == "running": return self.js({"error": "Chat is running"}, 409)
+            db("UPDATE threads SET archived=? WHERE id=?", (1 if g("v") == "1" else 0, tid)); bump(); return self.js({"ok": 1})
+        if P == "/api/delete":
+            if th["status"] == "running": return self.js({"error": "Chat is running"}, 409)
+            db("DELETE FROM threads WHERE id=?", (tid,)); db("DELETE FROM messages WHERE thread=?", (tid,)); db("DELETE FROM seen WHERE thread=?", (tid,)); bump(); return self.js({"ok": 1})
+        p = (db("SELECT * FROM projects WHERE repo=?", (th["repo"],)) or [{}])[0]
+        if P == "/api/open":
+            if p.get("local_path") and os.path.isdir(p["local_path"]): run("open", p["local_path"])
+            return self.js({"ok": 1})
+        if P == "/api/sync":
+            if not p.get("local_path") or not th["branch"]: return self.js({"result": "No local folder or branch"})
+            return self.js({"result": sync_local(p["local_path"], th["branch"])})
+        self.out("unknown", 404)
+if __name__ == "__main__":
+    threading.Thread(target=refresh, daemon=True).start(); ThreadingHTTPServer.daemon_threads = True
+    if DEMO: CACHE["status"] = status()
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

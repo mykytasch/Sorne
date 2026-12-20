@@ -1,0 +1,17 @@
+.venv/
+.venv312/
+__pycache__/
+.panel_token
+.cookie_secret
+.environment_id
+.vault_id
+.vault_sync
+claude-lock.json
+threads.db
+jobs.json
+qr.svg
+tailscale_url.txt
+app/Sorne
+app/icon.icns
+app/*.png
+.DS_Store
