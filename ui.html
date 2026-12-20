@@ -31,7 +31,7 @@ pre.df{background:#0a0b0d;border-radius:8px;padding:8px;white-space:pre-wrap;fon
 </style></head><body>
 <div id=app>
 <aside id=side><div class=drag></div><div class=sb><button class="g cl" onclick="document.body.classList.remove('showside')">✕ Close</button><button onclick="newChat()">+ New chat <small style="opacity:.6">⌘N</small></button><button class=g onclick="newProject()">+ New project</button><button class=g onclick="addProject()">⇢ Connect existing</button><input id=srch placeholder="Search chats…" oninput="renderSide()"></div>
-<div id=projects></div><div id=stat></div></aside>
+<div id=projects></div><div id=stat></div><div style="padding:0 12px 12px"><button class=g style="width:100%" onclick="openSetup()">⚙ Settings</button></div></aside>
 <section id=main><div id=top><div class=drag></div><div class=row><div style="min-width:0"><div id=tt>Sorne</div><div id=tm></div></div><div style="display:flex;gap:6px"><button class=g onclick="document.body.classList.toggle('showside')" id=mb1>☰</button><button class=g onclick="toggleIns()" title="⌘B">▥ Inspector</button></div></div></div>
 <div id=msgs><div class=empty>Pick a chat on the left or press “+ New chat”</div></div>
 <div id=comp><div id=banner class=turbo></div>
@@ -40,6 +40,14 @@ pre.df{background:#0a0b0d;border-radius:8px;padding:8px;white-space:pre-wrap;fon
 <div id=inp><textarea id=q rows=1 placeholder="Write the next task or edit for this chat… (⌘+Enter)"></textarea><button id=send onclick="send()">Send</button><button id=stop class=g onclick="stop()" style="display:none">■ Stop</button></div></div></section>
 <aside id=ins><div class=drag></div><div class=sb><button class="g cl" onclick="document.body.classList.remove('showins')">✕ Close</button></div><div class=tabs><div class="tab on" data-t=diff onclick="tab('diff')">Changes</div><div class=tab data-t=env onclick="tab('env')">Environment</div><div class=tab data-t=pr onclick="tab('pr')">Pull Requests</div></div><div id=insb></div></aside>
 </div>
+<div id=su class=modal><div class=box style="width:420px"><b id=sutitle>Set up Sorne</b>
+<div class=kv id=suintro>Paste your keys once — Sorne stores them in the system secret store (macOS Keychain / Windows Credential Manager) and prepares the cloud sandbox. No terminal needed.</div>
+<label class=kv>Anthropic API key <span id=sukeyst></span><br><input id=sukey type=password placeholder="sk-ant-…" style="width:100%" autocomplete=off></label>
+<a class=kv href="https://platform.claude.com/settings/keys" target=_blank>Get a key → Claude Console</a> · <a class=kv href="https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans" target=_blank>check your monthly API credits</a>
+<label class=kv>GitHub token <span id=supatst></span><br><input id=supat type=password placeholder="github_pat_… (fine-grained, Contents + Pull requests: read/write)" style="width:100%" autocomplete=off></label>
+<label class=kv>Remote-access PIN (optional, min. 6) <span id=supinst></span><br><input id=supin type=password placeholder="for phone access via Tailscale" style="width:100%" autocomplete=off></label>
+<div id=suprog class=kv style="white-space:pre-wrap"></div>
+<div style="display:flex;gap:8px;justify-content:flex-end"><button class=g onclick="$('su').style.display='none'">Later</button><button id=subtn onclick="suSave()">Save &amp; initialize</button></div></div></div>
 <div id=np class=modal><div class=box><b>New project</b><input id=npn placeholder="Name (e.g. MyGame-Story)" onkeydown="if(event.key=='Enter')npOk()"><button class=g onclick="npPick()">Choose a folder on this Mac…</button><div id=npp class=kv></div><div class=kv>A private GitHub repository will be created. If the folder is empty, the repository is cloned into it. The contents of a non-empty folder are never pushed to GitHub.</div><div style="display:flex;gap:8px;justify-content:flex-end"><button class=g onclick="$('np').style.display='none'">Cancel</button><button id=npb onclick="npOk()">Create</button></div></div></div>
 <div id=rm class=modal><div class=box><div id=rmmsg style="font-size:13px"></div><select id=rmsel></select><div style="display:flex;gap:8px;justify-content:flex-end"><button class=g onclick="$('rm').style.display='none'">Cancel</button><button onclick="repoOk()">Connect</button></div></div></div>
 <div id=cf class=modal><div class=box><div id=cfmsg style="font-size:13px;line-height:1.5"></div><div style="display:flex;gap:8px;justify-content:flex-end"><button class=g onclick="cfDone(false)">Cancel</button><button id=cfok class=r onclick="cfDone(true)">Delete</button></div></div></div>
@@ -68,7 +76,7 @@ function renderSide(){const q=$('srch').value.toLowerCase();const act=B.projects
  if(n){h+=`<div id=arch onclick="archOpen=!archOpen;renderSide()">${archOpen?'▾':'▸'} Archived (${n})</div>`;if(archOpen)h+='<div id=archl>'+ar.map(p=>`<div class=ph><span>📦 ${esc(p.repo.split('/')[1])}</span><span><span class=ico style="opacity:1" title=Restore onclick="archP('${p.repo}',0)">↩</span><span class=ico style="opacity:1" title=Delete onclick="delP('${p.repo}')">🗑</span></span></div>`).join('')+at.map(t=>thRow(t,true)).join('')+'</div>'}
  $('projects').innerHTML=h}
 function pill(t,c){return`<span class="pill ${c}">${esc(t)}</span>`}
-function renderStatus(){const s=B.status||{};$('stat').innerHTML=pill('Keychain: '+(s.keychain||'…'),s.keychain=='OK'?'ok':'warn')+pill('GitHub Token: '+(s.github||'…'),s.github=='Fine-grained'?'ok':'warn')+pill('Tailscale: '+(s.tailscale||'…')+(s.url?' '+s.url:''),(s.tailscale||'').startsWith('Online')?'ok':'bad')+(B.qr?'<span class=pill style="cursor:pointer" onclick="showQR()">📱 QR</span>':'')}
+function renderStatus(){const s=B.status||{};$('stat').innerHTML=pill('Secrets: '+(s.keychain||'…'),s.keychain=='OK'?'ok':'warn')+pill('GitHub Token: '+(s.github||'…'),s.github=='Fine-grained'?'ok':'warn')+pill('Tailscale: '+(s.tailscale||'…')+(s.url?' '+s.url:''),(s.tailscale||'').startsWith('Online')?'ok':'bad')+(B.qr?'<span class=pill style="cursor:pointer" onclick="showQR()">📱 QR</span>':'')}
 function showQR(){$('qrimg').src='/qr.svg';$('qrb').style.display='grid'}
 async function archT(id,v){const r=await api('/api/thread/archive',{id,v});if(r.error)toast(r.error);if(v&&cur==id){cur=null;TH=null;clearMain()}await loadB()}
 async function delT(id){if(!await confirmBox('Delete this chat permanently? Its history is removed from this app. The GitHub branch and PR are not touched.'))return;const r=await api('/api/delete',{id});if(r.error)toast(r.error);if(cur==id){cur=null;TH=null;clearMain()}await loadB()}
@@ -101,7 +109,16 @@ async function npOk(){const n=$('npn').value.trim();if(!n)return;$('npb').disabl
 function addProject(){pickFolder(async p=>{if(!p)return;const r=await api('/api/project/connect',{path:p});if(r.need_repo){repoModal(p,r.error);return}if(r.error){toast(r.error);return}await loadB();toast(r.existed?'Folder linked to the EXISTING project '+r.repo.split('/')[1]+' (its origin matched). Use “+ New project” for a new one.':'Project connected: '+r.repo);newChat(r.repo)})}
 function repoModal(p,msg){$('rmmsg').textContent=msg+' ('+p+')';$('rmsel').innerHTML=B.repos.map(r=>`<option>${esc(r)}</option>`).join('');$('rm').style.display='grid';window._rp=p}
 async function repoOk(){$('rm').style.display='none';const r=await api('/api/project/connect',{path:window._rp,repo:$('rmsel').value});if(r.error&&!r.need_repo){toast(r.error);return}await loadB();toast('Project connected: '+r.repo)}
-function pickFolder(cb){window.onPicked=cb;if(window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.pick)webkit.messageHandlers.pick.postMessage('');else{const p=prompt('Path to the project folder (e.g. ~/Projects/MyGame):');cb(p||'')}}
+async function pickFolder(cb){window.onPicked=cb;if(window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.pick){webkit.messageHandlers.pick.postMessage('');return}
+ toast('Choose the folder in the dialog that opened on this computer…');const r=await api('/api/pick-folder',{});if(r.error){toast(r.error);return}cb(r.path||'')}
+let SS={};async function openSetup(auto){SS=await get('/api/setup-status');const ready=SS.key&&SS.ready;$('sutitle').textContent=ready?'Settings':'Set up Sorne';$('suintro').style.display=ready?'none':'';
+ $('sukeyst').textContent=SS.key?'· stored ✓ (leave empty to keep)':'· required';$('supatst').textContent=SS.pat=='fine'?'· fine-grained ✓ (leave empty to keep)':SS.pat=='broad'?'· stored, but not fine-grained (broad access)':'· optional if the GitHub CLI is logged in';
+ $('supinst').textContent=SS.pin?'· set ✓':'';$('sukey').value=$('supat').value=$('supin').value='';$('suprog').textContent='';$('subtn').disabled=false;$('subtn').textContent=ready?'Save':'Save & initialize';$('su').style.display='grid'}
+async function suSave(){$('subtn').disabled=true;$('suprog').textContent='Checking…';const r=await api('/api/setup',{key:$('sukey').value.trim(),pat:$('supat').value.trim(),pin:$('supin').value.trim()});
+ if(r.error){$('suprog').textContent='⚠ '+r.error;$('subtn').disabled=false;return}
+ const poll=async()=>{const s=await get('/api/setup-status');$('suprog').textContent=(s.progress||[]).join('\n');if(s.busy){setTimeout(poll,800);return}
+  if(s.error){$('suprog').textContent='⚠ '+s.error;$('subtn').disabled=false;return}$('suprog').textContent='✓ Done';setTimeout(()=>{$('su').style.display='none';loadB()},700)};poll()}
+async function firstRun(){const s=await get('/api/setup-status');if(!(s.key&&s.ready))openSetup(true)}
 function pickPath(repo){pickFolder(async p=>{if(p){const x=await api('/api/project/path',{repo,path:p});if(x.error)toast(x.error);await loadB();loadT()}})}
 async function send(){const v=$('q').value.trim();if(!v)return;if(!cur){const repo=(B.projects.find(p=>!p.archived)||{}).repo;if(!repo){newProject();return}const r=await api('/api/new',{repo,model:$('model').value});cur=r.id}
  $('send').disabled=true;const r=await api('/api/send',{id:cur,text:v,mode:$('mode').value,model:$('model').value});$('send').disabled=false;if(r.status==409){toast('The agent is still working on the previous message');return}$('q').value='';autosize();await loadB();loadT()}
@@ -110,5 +127,5 @@ function autosize(){const q=$('q');q.style.height='auto';q.style.height=Math.min
 $('q').oninput=autosize;$('q').onkeydown=e=>{if(e.key=='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();send()}};
 document.addEventListener('keydown',e=>{if(e.metaKey&&e.key=='n'){e.preventDefault();newChat()}if(e.metaKey&&e.key=='b'){e.preventDefault();toggleIns()}});
 let pend=false;function upd(){if(pend)return;pend=true;setTimeout(async()=>{pend=false;await loadB();loadT()},150)}
-new EventSource('/events').onmessage=upd;banner();loadB().then(()=>{const t=B.threads.find(x=>!x.archived);if(t)openT(t.id)});
+new EventSource('/events').onmessage=upd;banner();firstRun();loadB().then(()=>{const t=B.threads.find(x=>!x.archived);if(t)openT(t.id)});
 </script></body></html>

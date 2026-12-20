@@ -1,18 +1,18 @@
 #!/bin/bash
 # Installs Sorne on macOS (Apple Silicon or Intel).
-# Usage: ./install.sh [--dock] [--login-item]
+# Usage: ./install.sh [--dock] [--login-item]   (test options: SORNE_APP_DIR=/some/dir SORNE_BIN_DIR=... SORNE_NO_LAUNCHD=1)
 set -e
 cd "$(dirname "$0")"; DIR="$(pwd)"
 export PATH=/opt/homebrew/bin:$HOME/.local/bin:$PATH
 command -v brew >/dev/null || { echo "Homebrew is required: https://brew.sh"; exit 1; }
 command -v uv >/dev/null  || brew install uv
 command -v gh >/dev/null  || brew install gh
-command -v ant >/dev/null || brew install anthropics/tap/ant
 [ -d .venv ] || uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python anthropic
-./app/build_app.sh /Applications
-mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents" "$HOME/.config/sorne"
-for f in bin/sorne*; do ln -sf "$DIR/$f" "$HOME/.local/bin/$(basename "$f")"; done
+uv pip install --python .venv/bin/python anthropic keyring
+APPDIR="${SORNE_APP_DIR:-/Applications}"; BINDIR="${SORNE_BIN_DIR:-$HOME/.local/bin}"
+mkdir -p "$APPDIR"; ./app/build_app.sh "$APPDIR"
+mkdir -p "$BINDIR" "$HOME/Library/LaunchAgents" "$HOME/.config/sorne"
+for f in bin/sorne*; do ln -sf "$DIR/$f" "$BINDIR/$(basename "$f")"; done
 [ -f "$HOME/.config/sorne/projects.json" ] || cp projects.example.json "$HOME/.config/sorne/projects.json"
 PL="$HOME/Library/LaunchAgents/dev.sorne.panel.plist"
 cat > "$PL" <<PLIST
@@ -27,19 +27,19 @@ cat > "$PL" <<PLIST
 <key>StandardOutPath</key><string>/tmp/sorne-panel.log</string><key>StandardErrorPath</key><string>/tmp/sorne-panel.log</string>
 </dict></plist>
 PLIST
-launchctl bootout "gui/$(id -u)" "$PL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PL"
-APP="/Applications/Sorne.app"
+if [ -z "$SORNE_NO_LAUNCHD" ]; then
+  launchctl bootout "gui/$(id -u)" "$PL" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$PL"
+fi
+APP="$APPDIR/Sorne.app"
 for a in "$@"; do case "$a" in
   --dock) defaults read com.apple.dock persistent-apps | grep -q "Sorne" || { defaults write com.apple.dock persistent-apps -array-add "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>file://$APP/</string><key>_CFURLStringType</key><integer>15</integer></dict><key>file-label</key><string>Sorne</string></dict><key>tile-type</key><string>file-tile</string></dict>"; killall Dock; } ;;
   --login-item) osascript -e "tell application \"System Events\" to make login item at end with properties {path:\"$APP\", hidden:false}" ;;
 esac; done
 cat <<'MSG'
 
-Installed. Next steps:
-  1. security add-generic-password -U -a "$USER" -s sorne-anthropic-key -w     # paste your Anthropic API key (input hidden)
-  2. gh auth login                                                                 # GitHub CLI
-  3. sorne-init                                                                # creates the cloud environment, vault and agents (once)
-  4. open -a "Sorne"
-Optional: sorne-set-github-token (fine-grained PAT), sorne-setup-tailscale (phone access with PIN).
+Installed. Open Sorne (Dock / Launchpad / `open -a Sorne`): the setup window asks for your Anthropic API key
+and GitHub token, stores them in the macOS Keychain and prepares the cloud sandbox — no terminal needed.
+Terminal alternative: `sorne-init`.
+Optional: `sorne-setup-tailscale` (phone access with a PIN).
 MSG

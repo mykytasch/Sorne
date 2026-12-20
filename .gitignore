@@ -15,3 +15,4 @@ app/Sorne
 app/icon.icns
 app/*.png
 .DS_Store
+.agents.json

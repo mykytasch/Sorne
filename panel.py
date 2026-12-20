@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Sorne: chat threads on top of continuous Claude Managed Agents sessions.
 Serves a local web UI on 127.0.0.1 (default port 8765). Remote access only via `tailscale serve` + PIN."""
-import hashlib, hmac, json, os, re, secrets, sqlite3, subprocess, threading, time, urllib.parse
+import hashlib, hmac, json, os, re, secrets, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import anthropic
+import secrets_store as sec, sorne_cloud as cloud
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("SORNE_PORT", "8765"))
-ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.path.expanduser('~/.local/bin')}:/usr/bin:/bin"}
+ENV = dict(os.environ)
+if sys.platform != "win32": ENV["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin"), "/usr/bin", "/bin", os.environ.get("PATH", "")])
 CONF = {"favorites": [], "default_paths": "Narrative", "paths": {}}
 _cp = os.path.expanduser("~/.config/sorne/projects.json")
 if os.path.exists(_cp): CONF.update(json.load(open(_cp)))
@@ -21,7 +23,7 @@ def run(*a, t=60, cwd=None):
     try: return subprocess.run(a, capture_output=True, text=True, env=ENV, timeout=t, cwd=cwd)
     except Exception: return subprocess.CompletedProcess(a, 1, "", "")
 def sh(*a, **k): return run(*a, **k).stdout
-def keychain(name): return run("security", "find-generic-password", "-s", name, "-w").stdout.strip() or None
+def keychain(name): return sec.get(name)
 def get_pin():
     if time.time() - PINC["at"] > 30: PINC["v"] = keychain("sorne-remote-pin"); PINC["at"] = time.time()
     return PINC["v"]
@@ -48,11 +50,11 @@ CACHE = {"repos": [], "prs": [], "status": {}}
 DEMO = bool(os.environ.get("SORNE_DEMO"))  # screenshot/demo mode: fake status, no GitHub calls
 def status():
     if DEMO: return {"keychain": "OK", "github": "Fine-grained", "tailscale": "Online", "url": "https://my-mac.tailnet.ts.net/"}
-    st = {"keychain": "OK" if keychain("sorne-anthropic-key") else "Fallback"}
+    st = {"keychain": "OK" if keychain(cloud.KEY) else "Missing"}
     pat = keychain("sorne-github-pat") or ""
     sp = os.path.join(HERE, ".vault_sync"); sync = open(sp).read().strip() if os.path.exists(sp) else ""
     st["github"] = ("Fine-grained" if sync == hashlib.sha256(pat.encode()).hexdigest() else "Fine-grained (Vault not updated)") if pat.startswith("github_pat_") else "Wide"
-    ts = next((p for p in ("/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale") if os.path.exists(p)), None)
+    ts = next((p for p in ("/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", r"C:\Program Files\Tailscale\tailscale.exe", "/usr/bin/tailscale") if os.path.exists(p)), None)
     st["tailscale"], st["url"] = "Offline", ""
     if ts:
         try:
@@ -76,9 +78,7 @@ def refresh():
         except Exception: pass
         time.sleep(30)
 # ---------- cloud session ----------
-def agent_id(model):
-    lock = json.load(open(os.path.join(HERE, "claude-lock.json")))["resources"]
-    return lock["./sorne-agent-opus.md" if model == "opus" else "./sorne-agent.md"]["id"]
+def agent_id(model): return cloud.agent_id(HERE, model)
 VALIDATOR = open(os.path.join(HERE, "validate_narrative.py")).read()
 def first_prompt(t, proj, text):
     paths = proj.get("paths") or CONF["paths"].get(t["repo"], CONF["default_paths"])
@@ -116,7 +116,7 @@ def fetch_diff(tid):
         d = sh("gh", "api", "-H", "Accept: application/vnd.github.diff", f"repos/{t['repo']}/compare/{p[0]['base'] if p else 'main'}...{t['branch']}")
         if d.strip(): db("UPDATE threads SET diff=? WHERE id=?", (d[:300000], tid)); return
         time.sleep(1.5)
-def client(): return anthropic.Anthropic(api_key=keychain("sorne-anthropic-key"))
+def client(): return anthropic.Anthropic(api_key=keychain(cloud.KEY))
 def turn(tid, text):
     t = db("SELECT * FROM threads WHERE id=?", (tid,))[0]; proj = db("SELECT * FROM projects WHERE repo=?", (t["repo"],))[0]; cost0 = t["cost"]
     db("UPDATE threads SET status='running' WHERE id=?", (tid,)); bump()
@@ -170,6 +170,40 @@ TR = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэю�
 def slugify(t):
     w = re.findall(r"\w+", t.lower())[:4]
     return (re.sub(r"[^a-z0-9-]", "", "-".join("".join(TR.get(c, c) for c in x) for x in w))[:30].strip("-")) or "chat"
+# ---------- platform helpers ----------
+def open_path(path):
+    if sys.platform == "darwin": run("open", path)
+    elif sys.platform == "win32": os.startfile(path)  # noqa
+    else: run("xdg-open", path)
+def pick_folder():
+    """Native folder dialog on the machine running the panel (browser mode, Windows, Linux)."""
+    if sys.platform == "darwin":
+        r = run("osascript", "-e", 'POSIX path of (choose folder with prompt "Choose the project folder")', t=300)
+    elif sys.platform == "win32":
+        ps = "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description='Choose the project folder'; if($f.ShowDialog() -eq 'OK'){$f.SelectedPath}"
+        r = run("powershell", "-NoProfile", "-Command", ps, t=300)
+    else:
+        r = run(sys.executable, "-c", "import tkinter,tkinter.filedialog as d;tkinter.Tk().withdraw();print(d.askdirectory() or '')", t=300)
+    return r.stdout.strip().rstrip("/") if r.returncode == 0 else ""
+SETUP = {"busy": False, "progress": [], "error": None}
+def setup_status():
+    pat = keychain(cloud.PAT) or ""
+    return {"key": bool(keychain(cloud.KEY)), "pat": "fine" if pat.startswith("github_pat_") else ("broad" if pat else "none"), "pin": bool(keychain(cloud.PIN)),
+            "ready": True if DEMO else cloud.cloud_ready(HERE), "busy": SETUP["busy"], "progress": SETUP["progress"][-6:], "error": SETUP["error"], "platform": sys.platform}
+def run_setup(key, pat, pin):
+    SETUP.update(busy=True, progress=[], error=None); bump()
+    try:
+        prog = lambda m: (SETUP["progress"].append(m), bump())
+        if key: sec.set(cloud.KEY, key)
+        key = key or keychain(cloud.KEY)
+        if pat: sec.set(cloud.PAT, pat)
+        if pin: sec.set(cloud.PIN, pin); PINC["at"] = 0
+        vault_pat = pat or (keychain(cloud.PAT) if not os.path.exists(os.path.join(HERE, ".vault_id")) else None) or (cloud.gh_token() if not os.path.exists(os.path.join(HERE, ".vault_id")) else None)
+        cloud.cloud_init(HERE, key, vault_pat, prog)
+        if pat: open(os.path.join(HERE, ".vault_sync"), "w").write(hashlib.sha256(pat.encode()).hexdigest())
+        global VALIDATOR; VALIDATOR = open(os.path.join(HERE, "validate_narrative.py")).read()
+    except Exception as e: SETUP["error"] = str(e)[:300]
+    finally: SETUP["busy"] = False; CACHE["status"] = status(); bump()
 # ---------- local folder ----------
 def local_info(path, branch):
     if not path or not os.path.isdir(path): return {"exists": False}
@@ -218,6 +252,7 @@ class H(BaseHTTPRequestHandler):
             if not r: return self.js({"error": "no thread"}, 404)
             t = r[0]; p = (db("SELECT * FROM projects WHERE repo=?", (t["repo"],)) or [{}])[0]
             return self.js({"thread": {k: v for k, v in t.items() if k != "diff"}, "messages": db("SELECT kind,text,ts FROM messages WHERE thread=? ORDER BY id", (t["id"],)), "files": files_of(t["diff"]), "diff": t["diff"], "project": p, "local": local_info(p.get("local_path"), t["branch"])})
+        if u.path == "/api/setup-status": return self.js(setup_status())
         if u.path == "/qr.svg":
             p = os.path.join(HERE, "qr.svg"); return self.out(open(p, "rb").read(), ct="image/svg+xml") if os.path.exists(p) else self.out("", 404)
         if u.path == "/manifest.json": return self.js({"name": "Narrative", "short_name": "Narrative", "start_url": "/", "display": "standalone", "background_color": "#0d0e11", "theme_color": "#0d0e11"})
@@ -242,6 +277,21 @@ class H(BaseHTTPRequestHandler):
         if g("t") != TOKEN: return self.out("forbidden", 403)
         P = self.path; tid = g("id")
         th = (db("SELECT * FROM threads WHERE id=?", (tid,)) or [None])[0] if tid else None
+        if P in ("/api/setup", "/api/pick-folder") and self.remote(): return self.js({"error": "Only available on this computer, not over the remote link"}, 403)
+        if P == "/api/pick-folder": return self.js({"path": pick_folder()})
+        if P == "/api/setup":
+            if SETUP["busy"]: return self.js({"error": "Setup is already running"}, 409)
+            key, pat, pin = g("key").strip(), g("pat").strip(), g("pin").strip()
+            if key:
+                e = cloud.check_key(key)
+                if e: return self.js({"error": e}, 400)
+            elif not keychain(cloud.KEY): return self.js({"error": "Please paste your Anthropic API key"}, 400)
+            if pat:
+                login, e = cloud.check_pat(pat)
+                if e: return self.js({"error": e}, 400)
+            elif not keychain(cloud.PAT) and not os.path.exists(os.path.join(HERE, ".vault_id")) and not cloud.gh_token(): return self.js({"error": "A GitHub token is required (paste a fine-grained PAT, or run `gh auth login`)"}, 400)
+            if pin and len(pin) < 6: return self.js({"error": "PIN must be at least 6 characters"}, 400)
+            threading.Thread(target=run_setup, args=(key, pat, pin), daemon=True).start(); return self.js({"ok": 1})
         if P == "/api/project/add":
             r = g("repo")
             if not re.fullmatch(r"[\w.-]+/[\w.-]+", r): return self.js({"error": "Expected owner/repo"}, 400)
@@ -316,7 +366,7 @@ class H(BaseHTTPRequestHandler):
             db("DELETE FROM threads WHERE id=?", (tid,)); db("DELETE FROM messages WHERE thread=?", (tid,)); db("DELETE FROM seen WHERE thread=?", (tid,)); bump(); return self.js({"ok": 1})
         p = (db("SELECT * FROM projects WHERE repo=?", (th["repo"],)) or [{}])[0]
         if P == "/api/open":
-            if p.get("local_path") and os.path.isdir(p["local_path"]): run("open", p["local_path"])
+            if p.get("local_path") and os.path.isdir(p["local_path"]): open_path(p["local_path"])
             return self.js({"ok": 1})
         if P == "/api/sync":
             if not p.get("local_path") or not th["branch"]: return self.js({"result": "No local folder or branch"})
