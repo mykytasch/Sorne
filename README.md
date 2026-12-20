@@ -1,5 +1,7 @@
 # Sorne
 
+[![CI](https://github.com/mykytasch/Sorne/actions/workflows/ci.yml/badge.svg)](https://github.com/mykytasch/Sorne/actions/workflows/ci.yml)
+
 **Native desktop workspace for [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/quickstart): local folders, a continuous chat, a live diff and checked GitHub Pull Requests, with the API cost shown on every reply. Works with any GitHub repository — code, docs, configs, monorepos and games — with built-in Git LFS / sparse-checkout handling for huge repos (Unity/Unreal). Bring your own Anthropic key. macOS (stable) · Windows (experimental). MIT.**
 
 ![Sorne: projects and chats on the left, a continuous chat with per-reply cost in the center, colored diff and PR inspector on the right](docs/screenshot.png)
@@ -72,7 +74,8 @@ Sorne window (WKWebView / Edge app mode) ──►  panel.py (127.0.0.1:8765, SQ
 ## Status and limitations
 
 - Personal project, **unofficial** — not affiliated with or endorsed by Anthropic. It targets a beta API: model IDs, tool names and parameters (`agents/*.json`) follow the docs at the time of writing and may change.
-- **Tested:** macOS on Apple Silicon — the installer into an isolated app/bin directory, the in-window setup against the real API (key validation, cloud resource creation, in-place update, a chat on the created agents), chats, follow-ups, archive/delete. **Not yet tested:** a completely fresh Mac or user account, and **Windows/Linux (all Windows scripts are unverified)** — bug reports welcome.
+- **Verified automatically on every push (GitHub-hosted clean runners — macOS, Windows, Ubuntu):** unit tests, a smoke test of the panel, `install.sh` on macOS (builds the app from scratch) and `install.ps1` on Windows (creates the venv, installs dependencies, creates shortcuts). **Tested by hand on Apple Silicon:** the in-window setup against the real API, chats, follow-ups, archive/delete, a Python-repo fix and a narrative-data task.
+- **Not verified:** the Windows GUI itself (Edge app window, shortcuts at launch, folder picker, a real chat on Windows), a fresh macOS user account through the GUI, and Linux beyond the automated tests — bug reports welcome.
 - Generic workflow tested so far on two repositories: a small Python project (fix a failing unit test → check passes → PR) and a JSON/CSV narrative-data project. Other languages and very large repos are untested — reports welcome.
 - The bundled narrative validator expects the simple JSON/CSV layout in `validate_narrative.py` — adapt it to your data format.
 - No screen/Computer-Use automation is included, on purpose.
