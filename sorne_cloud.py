@@ -32,9 +32,9 @@ def update_vault_token(c, here, tok):
     if cred: c.beta.vaults.credentials.update(cred.id, vault_id=vault, auth={"type": "static_bearer", "token": tok})
     else: c.beta.vaults.credentials.create(vault_id=vault, display_name="github", auth={"type": "static_bearer", "mcp_server_url": GITHUB_MCP, "token": tok})
     (pathlib.Path(here) / ".vault_sync").write_text(hashlib.sha256(tok.encode()).hexdigest())
-def cloud_init(here, key, pat, progress=print, name_suffix=""):
+def cloud_init(here, key, pat, progress=print, name_suffix="", res_dir=None):
     """Idempotent: creates what is missing, updates agents in place."""
-    here = pathlib.Path(here); c = client(key)
+    here = pathlib.Path(here); res = pathlib.Path(res_dir or here); c = client(key)
     if not (here / ".environment_id").exists():
         progress("Creating cloud environment…")
         e = c.beta.environments.create(name="sorne-env" + name_suffix, config={"type": "cloud", "networking": {"type": "unrestricted"}})
@@ -47,7 +47,7 @@ def cloud_init(here, key, pat, progress=print, name_suffix=""):
         progress("Updating the GitHub token in the vault…"); update_vault_token(c, here, pat)
     cur = ids(here)
     for model, f in (("sonnet", "sorne-sonnet.json"), ("opus", "sorne-opus.json")):
-        cfg = json.loads((here / "agents" / f).read_text()); cfg["name"] += name_suffix
+        cfg = json.loads((res / "agents" / f).read_text()); cfg["name"] += name_suffix
         if cur.get(model):
             progress(f"Updating {model} agent…"); a = c.beta.agents.retrieve(cur[model])
             c.beta.agents.update(cur[model], version=a.version, **cfg)

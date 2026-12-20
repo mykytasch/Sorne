@@ -4,8 +4,8 @@ Serves a local web UI on 127.0.0.1 (default port 8765). Remote access only via `
 import hashlib, hmac, json, os, re, secrets, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import anthropic
-import secrets_store as sec, sorne_cloud as cloud, prompts
-HERE = os.path.dirname(os.path.abspath(__file__))
+import paths, secrets_store as sec, sorne_cloud as cloud, prompts, ghapi
+HERE = str(paths.DATA); RESDIR = str(paths.RES)
 PORT = int(os.environ.get("SORNE_PORT", "8765"))
 ENV = dict(os.environ)
 if sys.platform != "win32": ENV["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin"), "/usr/bin", "/bin", os.environ.get("PATH", "")])
@@ -67,11 +67,11 @@ def refresh():
     n = 0
     while not DEMO:
         try:
-            repos = [r["nameWithOwner"] for r in json.loads(sh("gh", "repo", "list", "--limit", "100", "--json", "nameWithOwner") or "[]")]
+            repos = ghapi.repos()
             if repos: CACHE["repos"] = repos
             prs = []
             for p in db("SELECT repo FROM projects WHERE archived=0"):
-                for x in json.loads(sh("gh", "pr", "list", "-R", p["repo"], "--search", "head:sorne/", "--state", "all", "--limit", "10", "--json", "url,title,state,number,headRefName") or "[]"): x["repo"] = p["repo"]; prs.append(x)
+                for x in ghapi.sorne_prs(p["repo"]): x["repo"] = p["repo"]; prs.append(x)
             CACHE["prs"] = prs
             if n % 2 == 0: CACHE["status"] = status()
             n += 1; bump()
@@ -103,7 +103,8 @@ def fetch_diff(tid):
     t = db("SELECT * FROM threads WHERE id=?", (tid,))[0]; p = db("SELECT base FROM projects WHERE repo=?", (t["repo"],))
     if not t["branch"]: return
     for _ in range(3):
-        d = sh("gh", "api", "-H", "Accept: application/vnd.github.diff", f"repos/{t['repo']}/compare/{p[0]['base'] if p else 'main'}...{t['branch']}")
+        try: d = ghapi.compare_diff(t["repo"], p[0]["base"] if p else "main", t["branch"])
+        except Exception: d = ""
         if d.strip(): db("UPDATE threads SET diff=? WHERE id=?", (d[:300000], tid)); return
         time.sleep(1.5)
 def client(): return anthropic.Anthropic(api_key=keychain(cloud.KEY))
@@ -113,7 +114,7 @@ def turn(tid, text):
     try:
         c = client(); sid = t["session_id"]; prefix = AUDIT if t["mode"] == "audit" else ""
         if not sid:
-            pat = keychain("sorne-github-pat") or run("gh", "auth", "token").stdout.strip()
+            pat = keychain(cloud.PAT) or cloud.gh_token()
             s = c.beta.sessions.create(agent=agent_id(t["model"]), environment_id=open(os.path.join(HERE, ".environment_id")).read().strip(),
                 vault_ids=[open(os.path.join(HERE, ".vault_id")).read().strip()], title=t["title"][:100],
                 budget={"type": "limit", "max_list_cost": {"amount": "1000", "currency": "USD"}},
@@ -189,7 +190,7 @@ def run_setup(key, pat, pin):
         if pat: sec.set(cloud.PAT, pat)
         if pin: sec.set(cloud.PIN, pin); PINC["at"] = 0
         vault_pat = pat or (keychain(cloud.PAT) if not os.path.exists(os.path.join(HERE, ".vault_id")) else None) or (cloud.gh_token() if not os.path.exists(os.path.join(HERE, ".vault_id")) else None)
-        cloud.cloud_init(HERE, key, vault_pat, prog)
+        cloud.cloud_init(HERE, key, vault_pat, prog, res_dir=RESDIR)
         if pat: open(os.path.join(HERE, ".vault_sync"), "w").write(hashlib.sha256(pat.encode()).hexdigest())
 
     except Exception as e: SETUP["error"] = str(e)[:300]
@@ -253,7 +254,7 @@ class H(BaseHTTPRequestHandler):
                     if VER[0] != last: self.wfile.write(b"data: u\n\n"); self.wfile.flush(); last = VER[0]
                     time.sleep(0.7)
             except Exception: return
-        self.out(open(os.path.join(HERE, "ui.html"), encoding="utf-8").read().replace("%%TOKEN%%", json.dumps(TOKEN)))
+        self.out(open(os.path.join(RESDIR, "ui.html"), encoding="utf-8").read().replace("%%TOKEN%%", json.dumps(TOKEN)))
     def do_POST(self):
         if not self.host_ok(): return self.out("bad host", 403)
         f = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()); g = lambda k: f.get(k, [""])[0]
@@ -267,7 +268,8 @@ class H(BaseHTTPRequestHandler):
         if g("t") != TOKEN: return self.out("forbidden", 403)
         P = self.path; tid = g("id")
         th = (db("SELECT * FROM threads WHERE id=?", (tid,)) or [None])[0] if tid else None
-        if P in ("/api/setup", "/api/pick-folder") and self.remote(): return self.js({"error": "Only available on this computer, not over the remote link"}, 403)
+        if P in ("/api/setup", "/api/pick-folder", "/api/quit") and self.remote(): return self.js({"error": "Only available on this computer, not over the remote link"}, 403)
+        if P == "/api/quit" and not self.remote(): self.js({"ok": 1}); threading.Timer(0.3, lambda: os._exit(0)).start(); return
         if P == "/api/pick-folder": return self.js({"path": pick_folder()})
         if P == "/api/setup":
             if SETUP["busy"]: return self.js({"error": "Setup is already running"}, 409)
@@ -296,18 +298,17 @@ class H(BaseHTTPRequestHandler):
         if P == "/api/project/create":
             name = g("name").strip(); path = os.path.expanduser(g("path")).rstrip("/")
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", name): return self.js({"error": "Name: Latin letters, digits, - _ ."}, 400)
-            login = sh("gh", "api", "user", "-q", ".login").strip()
-            if not login: return self.js({"error": "gh is not authenticated"}, 400)
+            try: login = ghapi.login()
+            except Exception as e: return self.js({"error": "GitHub: " + str(e)[:160]}, 400)
             repo = f"{login}/{name}"
             if db("SELECT 1 FROM projects WHERE repo=?", (repo,)): return self.js({"error": "This project already exists"}, 400)
-            r = run("gh", "repo", "create", repo, "--private", "--add-readme", t=120)
-            if r.returncode: return self.js({"error": "GitHub: " + (r.stderr.strip()[-200:] or "could not create the repository")}, 400)
-            base = sh("gh", "repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name").strip() or "main"
+            try: repo, base = ghapi.create_repo(name)
+            except Exception as e: return self.js({"error": "GitHub: " + str(e)[:200] + " (creating repositories needs a token with the classic `repo` scope or a fine-grained token with Administration: write)"}, 400)
             note = "Created private repository " + repo
             if path:
                 url = f"https://github.com/{repo}.git"
                 if not os.path.exists(path) or (os.path.isdir(path) and not os.listdir(path)):
-                    c = run("gh", "repo", "clone", repo, path, t=120); note += " and cloned it into the folder" if c.returncode == 0 else "; clone failed: " + c.stderr[-120:]
+                    c = run("git", *ghapi.git_auth_args(), "clone", url, path, t=180); note += " and cloned it into the folder" if c.returncode == 0 else "; clone failed: " + c.stderr[-120:]
                 elif os.path.isdir(os.path.join(path, ".git")):
                     if not run("git", "-C", path, "remote", "get-url", "origin").stdout.strip(): run("git", "-C", path, "remote", "add", "origin", url); note += "; added remote origin (folder contents were NOT pushed)"
                     else: note += "; the folder already has an origin — left unchanged"
@@ -366,7 +367,8 @@ class H(BaseHTTPRequestHandler):
             if not p.get("local_path") or not th["branch"]: return self.js({"result": "No local folder or branch"})
             return self.js({"result": sync_local(p["local_path"], th["branch"])})
         self.out("unknown", 404)
-if __name__ == "__main__":
+def main():
     threading.Thread(target=refresh, daemon=True).start(); ThreadingHTTPServer.daemon_threads = True
     if DEMO: CACHE["status"] = status()
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+if __name__ == "__main__": main()

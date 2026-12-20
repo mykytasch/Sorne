@@ -26,38 +26,39 @@ So if your goal is simply to **spend your own Anthropic credits directly on the 
 - **Keys are entered in the app window** (first-run setup / ⚙ Settings): your Anthropic key, an optional GitHub token and an optional remote PIN go into the system secret store; Sorne then creates the cloud environment, vault and agents for you. No terminal needed.
 - **Projects:** create a new private GitHub repo, connect an existing one with a native folder picker, archive or delete projects and chats (deleting only removes them from the app — never from GitHub or your disk).
 - **Modes:** *Turbo* (auto-actions) and *Audit only*; model selector (Sonnet / Opus).
-- **Lightweight shell:** a small native window around a local web UI (WKWebView on macOS, Edge/Chrome app-mode on Windows — no Electron), a background service, secrets in the OS store, optional phone access through Tailscale Serve with a PIN.
+- **Lightweight shell:** a small native window around a local web UI (WKWebView on macOS, Edge/Chrome app-mode on Windows — no Electron), with an embedded Python runtime in the packaged apps, a background service, secrets in the OS store, optional phone access through Tailscale Serve with a PIN.
 
 ## Install
 
-**Download the latest release from [Releases](https://github.com/mykytasch/Sorne/releases)** (unzip, run the installer — macOS archive ships a prebuilt, ad-hoc-signed, *not notarized* `Sorne.app`), or install from source:
+You need an [Anthropic API key](https://platform.claude.com/settings/keys) and a GitHub token (a fine-grained PAT with *Contents* and *Pull requests* read/write on the repositories you connect is recommended). Sorne asks for both in its own window on first launch — **no terminal, Python or Homebrew needed.**
 
-You need an [Anthropic API key](https://platform.claude.com/settings/keys) and a GitHub token (a fine-grained PAT with *Contents* and *Pull requests* read/write on the repositories you connect is recommended).
+Download the latest build from **[Releases](https://github.com/mykytasch/Sorne/releases/latest)**, or use one of these:
 
-**macOS** (12+, Xcode command-line tools, Homebrew):
+### Windows 10/11
+| Method | How |
+|---|---|
+| **One line** (no SmartScreen prompt) | PowerShell: `irm https://raw.githubusercontent.com/mykytasch/Sorne/main/get-sorne.ps1 \| iex` |
+| **Installer** | Run `Sorne-Setup-x64.exe` from Releases. SmartScreen warns about an unknown publisher (unsigned): *More info → Run anyway*. Per-user, no admin rights. |
+| **Portable** | Unzip `Sorne-…-windows-x64-portable.zip`, run `Sorne.exe`. |
+| **From source** | `git clone https://github.com/mykytasch/Sorne; cd Sorne; .\install.ps1` (needs Git and Python 3.10+; installs via winget if missing) |
 
-```bash
-git clone https://github.com/mykytasch/Sorne && cd Sorne
-./install.sh --dock --login-item        # flags are optional
-open -a Sorne                           # the setup window asks for your keys
-```
+### macOS (Apple Silicon)
+| Method | How |
+|---|---|
+| **One line** (no Gatekeeper prompt) | Terminal: `curl -fsSL https://raw.githubusercontent.com/mykytasch/Sorne/main/get-sorne.sh \| bash` |
+| **DMG** | Open `Sorne-…-macos-arm64.dmg`, drag **Sorne** to Applications; on first launch use *System Settings → Privacy & Security → Open Anyway* (not notarized). |
+| **From source** (Intel Macs too) | `git clone https://github.com/mykytasch/Sorne && cd Sorne && ./install.sh --dock --login-item` (needs Xcode command-line tools and Homebrew) |
 
-**Windows 10/11** (PowerShell) — *experimental*:
+> The builds are **not code-signed or notarized** (no paid developer certificates), and PyInstaller-based apps are sometimes flagged by antivirus heuristics. The one-line installers download with `curl`/PowerShell, which avoids the browser “downloaded file” warnings. Everything is built from this repository by GitHub Actions; checksums are published with each release.
 
-```powershell
-git clone https://github.com/mykytasch/Sorne; cd Sorne
-.\install.ps1 -Startup                  # -Startup is optional (start the panel at login)
-# then launch "Sorne" from the Desktop / Start Menu; the setup window asks for your keys
-```
-
-CLI (optional): `sorne --repo owner/repo --task "..."`, `sorne-init`, `sorne-set-github-token`. Phone access (macOS): `sorne-setup-tailscale`; on Windows run `tailscale serve --bg 8765` yourself and set the PIN in ⚙ Settings.
+CLI (optional, source installs): `sorne --repo owner/repo --task "..."`, `sorne-init`, `sorne-set-github-token`. Phone access: `sorne-setup-tailscale` (macOS) or `tailscale serve --bg 8765` + a PIN in ⚙ Settings.
 
 ## Architecture
 
 ```
 Sorne window (WKWebView / Edge app mode) ──►  panel.py (127.0.0.1:8765, SQLite, background service)
                                                 │  Anthropic Managed Agents API (sessions, event stream)
-                                                │  gh CLI (repos, PRs, compare diffs)
+                                                │  GitHub REST API (repos, PRs, compare diffs)
                                                 ▼
                          cloud sandbox: clones repo, edits, validates, pushes, opens PR (GitHub MCP)
 ```
@@ -74,6 +75,7 @@ Sorne window (WKWebView / Edge app mode) ──►  panel.py (127.0.0.1:8765, SQ
 ## Status and limitations
 
 - Personal project, **unofficial** — not affiliated with or endorsed by Anthropic. It targets a beta API: model IDs, tool names and parameters (`agents/*.json`) follow the docs at the time of writing and may change.
+- **Release builds:** the release workflow builds the Windows installer/portable app and the macOS app/DMG on GitHub-hosted runners, smoke-tests the built panel and silent-installs the Windows installer.
 - **Verified automatically on every push (GitHub-hosted clean runners — macOS, Windows, Ubuntu):** unit tests, a smoke test of the panel, `install.sh` on macOS (builds the app from scratch) and `install.ps1` on Windows (creates the venv, installs dependencies, creates shortcuts). **Tested by hand on Apple Silicon:** the in-window setup against the real API, chats, follow-ups, archive/delete, a Python-repo fix and a narrative-data task.
 - **Not verified:** the Windows GUI itself (Edge app window, shortcuts at launch, folder picker, a real chat on Windows), a fresh macOS user account through the GUI, and Linux beyond the automated tests — bug reports welcome.
 - Generic workflow tested so far on two repositories: a small Python project (fix a failing unit test → check passes → PR) and a JSON/CSV narrative-data project. Other languages and very large repos are untested — reports welcome.

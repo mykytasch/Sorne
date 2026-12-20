@@ -25,5 +25,6 @@ cat > "$APP/Contents/Info.plist" <<'PL'
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PL
+if [ -n "$SORNE_PANEL_DIR" ]; then mkdir -p "$APP/Contents/Resources/panel" && cp -R "$SORNE_PANEL_DIR"/. "$APP/Contents/Resources/panel/"; fi
 codesign --force --deep -s - "$APP"
 echo "Built: $APP"

@@ -9,9 +9,20 @@ func alive() -> Bool {
     URLSession.shared.dataTask(with: req) { _, r, _ in ok = (r as? HTTPURLResponse)?.statusCode == 200; sem.signal() }.resume()
     _ = sem.wait(timeout: .now() + 3); return ok
 }
-/// Wake the launchd panel service if it is not answering.
+var panelProc: Process?
+/// Start the panel if it is not answering: the bundled self-contained panel when present, otherwise the launchd service of a source install.
 func ensurePanel() {
     if alive() { return }
+    if let res = Bundle.main.resourceURL {
+        let exe = res.appendingPathComponent("panel/sorne-panel")
+        if FileManager.default.isExecutableFile(atPath: exe.path) {
+            let p = Process(); p.executableURL = exe; p.arguments = ["--serve"]
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try? p.run(); panelProc = p
+            for _ in 0..<120 { if alive() { return }; Thread.sleep(forTimeInterval: 0.5) }
+            return
+        }
+    }
     let p = Process(); p.launchPath = "/bin/launchctl"
     p.arguments = ["kickstart", "-k", "gui/\(getuid())/dev.sorne.panel"]; try? p.run(); p.waitUntilExit()
     for _ in 0..<30 { if alive() { return }; Thread.sleep(forTimeInterval: 1) }
@@ -64,6 +75,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         a.accessoryView = t; a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancel")
         completionHandler(a.runModal() == .alertFirstButtonReturn ? t.stringValue : nil)
     }
+    func applicationWillTerminate(_ n: Notification) { panelProc?.terminate() }
     @objc func reload() { web.load(URLRequest(url: url)) }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { win.makeKeyAndOrderFront(nil); return true }

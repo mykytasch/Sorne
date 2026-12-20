@@ -16,7 +16,6 @@ foreach ($c in @("py -3.12","py -3.11","py -3.10","python")) { try { $v = & cmd 
 if (-not $py) { Need python Python.Python.3.12; $py = "python" }
 if (-not (Test-Path ".venv")) { & cmd /c "$py -m venv .venv" }
 & ".venv\Scripts\python.exe" -m pip install --quiet --upgrade pip anthropic keyring
-Need gh GitHub.cli
 # Shortcuts (Desktop + Start Menu) with the Sorne icon
 $ws = New-Object -ComObject WScript.Shell
 function Make-Shortcut($path) {
@@ -31,4 +30,3 @@ if ($Startup) {   # start the panel in the background at login
   $s.TargetPath = Join-Path $dir ".venv\Scripts\pythonw.exe"; $s.Arguments = "`"$dir\panel.py`""; $s.WorkingDirectory = $dir; $s.WindowStyle = 7; $s.Save()
 }
 Write-Host "`nInstalled. Launch 'Sorne' from the Desktop or Start Menu — the setup window asks for your Anthropic key and GitHub token."
-Write-Host "Tip: run 'gh auth login' once if you want the GitHub CLI features (repo list, PR list, project creation)."

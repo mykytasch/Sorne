@@ -1,6 +1,6 @@
 """Prompt builders shared by the panel and the CLI."""
-import pathlib
-HERE = pathlib.Path(__file__).resolve().parent
+import pathlib, paths
+HERE = paths.RES
 MARK_OK, MARK_FAIL = "CHECK_RESULT_OK", "CHECK_RESULT_FAIL"
 def check_section(check_cmd):
     c = (check_cmd or "").strip()

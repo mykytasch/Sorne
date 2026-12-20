@@ -6,7 +6,6 @@ cd "$(dirname "$0")"; DIR="$(pwd)"
 export PATH=/opt/homebrew/bin:$HOME/.local/bin:$PATH
 command -v brew >/dev/null || { echo "Homebrew is required: https://brew.sh"; exit 1; }
 command -v uv >/dev/null  || brew install uv
-command -v gh >/dev/null  || brew install gh
 [ -d .venv ] || uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python anthropic keyring
 APPDIR="${SORNE_APP_DIR:-/Applications}"; BINDIR="${SORNE_BIN_DIR:-$HOME/.local/bin}"

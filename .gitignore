@@ -16,3 +16,10 @@ app/icon.icns
 app/*.png
 .DS_Store
 .agents.json
+build/
+dist/
+dist-installer/
+stage/
+release/
+dmgroot/
+*.spec
