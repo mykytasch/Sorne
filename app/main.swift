@@ -32,6 +32,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
     var win: NSWindow!; var web: WKWebView!
     func applicationDidFinishLaunching(_ n: Notification) {
         let cfg = WKWebViewConfiguration(); cfg.applicationNameForUserAgent = "SorneApp"
+        cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.classList.add('app');window.__SORNE_APP__=true;document.addEventListener('DOMContentLoaded',()=>document.body.classList.add('app'));", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cfg.userContentController.add(self, name: "pick")
         web = WKWebView(frame: .zero, configuration: cfg); web.uiDelegate = self
         web.setValue(false, forKey: "drawsBackground")
