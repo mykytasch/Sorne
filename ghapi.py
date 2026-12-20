@@ -1,5 +1,10 @@
 """Minimal GitHub REST client (no `gh` CLI needed). Uses the stored token, falling back to `gh auth token`."""
-import base64, json, urllib.error, urllib.request
+import base64, json, ssl, urllib.error, urllib.request
+try:
+    import certifi
+    _SSL = ssl.create_default_context(cafile=certifi.where())
+except Exception:
+    _SSL = None
 import secrets_store as sec, sorne_cloud as cloud
 def token(): return sec.get(cloud.PAT) or cloud.gh_token()
 def call(method, path, body=None, accept="application/vnd.github+json", raw=False):
@@ -8,7 +13,7 @@ def call(method, path, body=None, accept="application/vnd.github+json", raw=Fals
     req = urllib.request.Request("https://api.github.com" + path, method=method, data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"Bearer {t}", "Accept": accept, "User-Agent": "sorne", "X-GitHub-Api-Version": "2022-11-28"})
     try:
-        d = urllib.request.urlopen(req, timeout=30).read().decode()
+        d = urllib.request.urlopen(req, timeout=30, context=_SSL).read().decode()
         return d if raw else json.loads(d)
     except urllib.error.HTTPError as e: raise RuntimeError(f"GitHub {e.code}: {e.read().decode()[:200]}")
 def login(): return call("GET", "/user")["login"]

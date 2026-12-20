@@ -45,7 +45,8 @@ pre.df{background:#0a0b0d;border-radius:8px;padding:8px;white-space:pre-wrap;fon
 <div class=kv id=suintro>Paste your keys once — Sorne stores them in the system secret store (macOS Keychain / Windows Credential Manager) and prepares the cloud sandbox. No terminal needed.</div>
 <label class=kv>Anthropic API key <span id=sukeyst></span><br><input id=sukey type=password placeholder="sk-ant-…" style="width:100%" autocomplete=off></label>
 <a class=kv href="https://platform.claude.com/settings/keys" target=_blank>Get a key → Claude Console</a> · <a class=kv href="https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans" target=_blank>check your monthly API credits</a>
-<label class=kv>GitHub token <span id=supatst></span><br><input id=supat type=password placeholder="github_pat_… (fine-grained, Contents + Pull requests: read/write)" style="width:100%" autocomplete=off></label>
+<label class=kv>GitHub token <span id=supatst></span><br><input id=supat type=password placeholder="ghp_… or github_pat_… (paste your personal token)" style="width:100%" autocomplete=off></label>
+<a class=kv href="https://github.com/settings/tokens/new?scopes=repo&description=Sorne" target=_blank>1-click: create a token on GitHub → (scroll down, click Generate, paste above)</a>
 <label class=kv>Remote-access PIN (optional, min. 6) <span id=supinst></span><br><input id=supin type=password placeholder="for phone access via Tailscale" style="width:100%" autocomplete=off></label>
 <div id=suprog class=kv style="white-space:pre-wrap"></div>
 <div style="display:flex;gap:8px;justify-content:flex-end"><button class=g onclick="$('su').style.display='none'">Later</button><button id=subtn onclick="suSave()">Save &amp; initialize</button></div></div></div>

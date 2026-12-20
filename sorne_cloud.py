@@ -1,5 +1,10 @@
 """Cloud setup helpers: validate keys, create the environment / vault / agents, update the vault token."""
-import hashlib, json, os, pathlib, subprocess, sys, urllib.request
+import hashlib, json, os, pathlib, ssl, subprocess, sys, urllib.request
+try:
+    import certifi
+    _SSL = ssl.create_default_context(cafile=certifi.where())
+except Exception:
+    _SSL = None
 import anthropic
 import secrets_store as sec
 KEY, PAT, PIN = "sorne-anthropic-key", "sorne-github-pat", "sorne-remote-pin"
@@ -13,7 +18,7 @@ def check_key(key):
 def check_pat(pat):
     """Returns (login, error)."""
     try:
-        r = urllib.request.urlopen(urllib.request.Request("https://api.github.com/user", headers={"Authorization": f"Bearer {pat}", "User-Agent": "sorne"}), timeout=15)
+        r = urllib.request.urlopen(urllib.request.Request("https://api.github.com/user", headers={"Authorization": f"Bearer {pat}", "User-Agent": "sorne"}), timeout=15, context=_SSL)
         return json.load(r)["login"], None
     except Exception as e: return None, f"GitHub rejected the token: {str(e)[:120]}"
 def gh_token():
