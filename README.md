@@ -5,7 +5,7 @@
 ![Sorne: projects and chats on the left, a continuous chat with per-reply cost in the center, colored diff and PR inspector on the right](docs/screenshot.png)
 *Screenshot uses fictional demo data (`scripts/seed_demo.py`).*
 
-> **About the credits.** As of December 2026, some Claude plans include monthly **API credits** (the amount depends on the plan — check *Settings → Billing* on claude.ai and “Link organization” to a Claude Console org). They are use-it-or-lose-it per billing cycle, and they cover the Claude API, the Agent SDK and **Managed Agents** — which is what Sorne runs on — but not interactive Claude Code. Rules change; verify them on Anthropic's own pages before relying on this.
+> **About the credits.** Anthropic's [help article on monthly API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) lists **$100/month for Max and $200/month for Ultra** (Team plans: per seat), claimed by linking a Claude Console organization. Unused credits **expire at the end of each billing cycle**. They apply to the Claude API, the Agent SDK and **Claude Managed Agents** — which is what Sorne runs on — but **not** to interactive Claude Code. *(Checked against that page on 2026-12-20; plans and rules change, so verify before relying on them.)*
 
 ## Why I built this
 
@@ -37,7 +37,7 @@ Sorne.app (WKWebView)  ──►  panel.py (127.0.0.1:8765, launchd, SQLite)
 Requirements: macOS 12+, Xcode command-line tools (`swiftc`), Homebrew, an Anthropic API key, a GitHub account.
 
 ```bash
-git clone https://github.com/<you>/Sorne && cd Sorne
+git clone https://github.com/mykytasch/Sorne && cd Sorne
 ./install.sh --dock --login-item                       # flags are optional
 security add-generic-password -U -a "$USER" -s sorne-anthropic-key -w   # paste your key (input hidden)
 gh auth login
