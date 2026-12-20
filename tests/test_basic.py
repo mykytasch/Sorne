@@ -37,4 +37,43 @@ class Secrets(unittest.TestCase):
     def test_roundtrip(self):
         import secrets_store as s
         s.set("sorne-test-item", "v1"); self.assertEqual(s.get("sorne-test-item"), "v1"); s.delete("sorne-test-item"); self.assertIsNone(s.get("sorne-test-item"))
+class LocalTools(unittest.TestCase):
+    def test_crud_and_diff(self):
+        import local_tools as lt
+        with tempfile.TemporaryDirectory() as d:
+            out, err, _ = lt.execute("local_list_dir", {"path": d}, mode="turbo", roots=[d])
+            self.assertFalse(err); self.assertIn("empty", out)
+            _, err, df = lt.execute("local_write_file", {"path": os.path.join(d, "a.txt"), "content": "hello\nworld\n"}, mode="turbo", roots=[d])
+            self.assertFalse(err); self.assertIn("+hello", df)
+            out, err, _ = lt.execute("local_read_file", {"path": os.path.join(d, "a.txt")}, mode="turbo", roots=[d])
+            self.assertFalse(err); self.assertIn("1: hello", out)
+            _, err, df = lt.execute("local_edit_file", {"path": os.path.join(d, "a.txt"), "old_text": "world", "new_text": "sorne"}, mode="turbo", roots=[d])
+            self.assertFalse(err); self.assertIn("-world", df); self.assertIn("+sorne", df)
+            out, err, _ = lt.execute("local_glob", {"pattern": "*.txt", "root": d}, mode="turbo", roots=[d])
+            self.assertFalse(err); self.assertIn("a.txt", out)
+            out, err, _ = lt.execute("local_bash", {"command": "echo hi-local", "cwd": d}, mode="turbo", roots=[d])
+            self.assertFalse(err); self.assertIn("hi-local", out)
+    def test_audit_blocks_writes_and_bash(self):
+        import local_tools as lt
+        with tempfile.TemporaryDirectory() as d:
+            for nm, ip in (("local_write_file", {"path": os.path.join(d, "x"), "content": "1"}),
+                           ("local_edit_file", {"path": os.path.join(d, "x"), "old_text": "a", "new_text": "b"}),
+                           ("local_bash", {"command": "echo x", "cwd": d})):
+                out, err, _ = lt.execute(nm, ip, mode="audit", roots=[d])
+                self.assertTrue(err); self.assertIn("Audit-only", out)
+    def test_scope_and_secret_blocking(self):
+        import local_tools as lt
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+            _, err, _ = lt.execute("local_list_dir", {"path": d2}, mode="turbo", roots=[d1], full_disk=False)
+            self.assertTrue(err)
+            _, err, _ = lt.execute("local_list_dir", {"path": d2}, mode="turbo", roots=[d1], full_disk=True)
+            self.assertFalse(err)
+            sec_file = os.path.join(d1, ".panel_token")
+            open(sec_file, "w").write("secret")
+            out, err, _ = lt.execute("local_read_file", {"path": sec_file}, mode="turbo", roots=[d1], full_disk=True)
+            self.assertTrue(err); self.assertIn("Blocked secret", out)
+    def test_extract_paths(self):
+        import local_tools as lt
+        self.assertIn("/Users/alice/export_biznes", lt.extract_paths("Check /Users/alice/export_biznes please."))
+        self.assertIn("C:\\Users\\alice\\game", lt.extract_paths("Look at C:\\Users\\alice\\game"))
 if __name__ == "__main__": unittest.main()

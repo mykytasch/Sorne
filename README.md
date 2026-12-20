@@ -61,6 +61,7 @@ CLI (optional, source installs): `sorne --repo owner/repo --task "..."`, `sorne-
 
 - **Three-column workspace:** projects + chat history · a continuous chat · an inspector (changed files with a colored diff, environment, pull requests).
 - **Cost on every reply:** each agent reply shows *“This reply: $0.14 · Chat total: $0.23”* (the list-price cost reported by the API's usage events; actual credit/invoice deduction may differ).
+- **Direct local disk + cloud sandbox (`⚡ Turbo`):** custom host tools (`local_list_dir`, `local_glob`, `local_read_file`, `local_write_file`, `local_edit_file`, `local_bash`) let the cloud Managed Agent read, edit (with live Inspector diffs), and run commands directly on your Mac/Windows folders — even without a GitHub repo (Local-Only projects) — while still spending your Anthropic API credits. Secret paths (`~/.ssh`, Keychain, `.env`, `.panel_token`) are always blocked; `Audit only` blocks all local writes and shell execution.
 - **One cloud session per chat:** follow-ups continue the same session, branch, and PR. Pure questions (“does the webhook worker reuse `refund_amount()`?”) are answered without opening a PR.
 - **Configurable pre-PR check:** per project, set a *Pre-PR check command* (`pytest`, `npm test`, `cargo check`, …). The agent runs it before every push and only opens or updates a PR when it passes; with no command it reviews `git status`/`git diff`. “Dirty base” rule: pre-existing failures in the task's files are fixed on the agent's branch and listed in the PR as `Fixed pre-existing issue:`. A bundled narrative-data validator preset (`python3 validate_narrative.py Narrative`) is included for dialogue/quest JSON/CSV data.
 - **Large-repo hygiene:** the agent always skips Git LFS blobs (`GIT_LFS_SKIP_SMUDGE=1`), avoids binary/generated files and build caches, and supports optional per-project **sparse-checkout paths** for huge monorepos and Unity/Unreal projects. These are instructions to the agent, not hard technical barriers.
@@ -101,7 +102,7 @@ Standard codebases (Python, TypeScript/JS, Go, Rust, etc.) clone normally and ru
 ## Status and limitations
 
 - Unofficial MIT project targeting the **Claude Managed Agents** beta API (not affiliated with or endorsed by Anthropic; model IDs and tool names in `agents/*.json` may change).
-- **macOS (Apple Silicon)** is tested end-to-end; **Windows (`v0.2.0`)** and **Ubuntu** are CI-built and smoke-tested (including silent install of `Sorne-Setup-x64.exe`), with the Windows GUI itself still experimental — feedback and PRs welcome.
+- **macOS (Apple Silicon)** is tested end-to-end; **Windows (`v0.4.0`)** and **Ubuntu** are CI-built and smoke-tested (including silent install of `Sorne-Setup-x64.exe`), with the Windows GUI itself still experimental — feedback and PRs welcome.
 
 ## License
 

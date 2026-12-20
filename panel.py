@@ -4,7 +4,7 @@ Serves a local web UI on 127.0.0.1 (default port 8765). Remote access only via `
 import hashlib, hmac, json, os, re, secrets, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import anthropic
-import paths, secrets_store as sec, sorne_cloud as cloud, prompts, ghapi
+import paths, secrets_store as sec, sorne_cloud as cloud, prompts, ghapi, local_tools
 HERE = str(paths.DATA); RESDIR = str(paths.RES)
 PORT = int(os.environ.get("SORNE_PORT", "8765"))
 ENV = dict(os.environ)
@@ -17,6 +17,12 @@ def _secret(name, gen):
     if not os.path.exists(p): open(p, "w").write(gen()); os.chmod(p, 0o600)
     return open(p).read().strip()
 TOKEN = _secret(".panel_token", lambda: secrets.token_urlsafe(16))
+CFG_PATH = os.path.join(HERE, "config.json")
+def load_cfg():
+    try: return json.load(open(CFG_PATH)) if os.path.exists(CFG_PATH) else {}
+    except Exception: return {}
+def save_cfg(d):
+    json.dump(d, open(CFG_PATH, "w"), indent=2)
 COOKIE = hmac.new(_secret(".cookie_secret", lambda: secrets.token_hex(32)).encode(), b"nm1", hashlib.sha256).hexdigest()
 FAILS, PINC = [], {"v": None, "at": 0}
 def run(*a, t=60, cwd=None):
@@ -71,6 +77,7 @@ def refresh():
             if repos: CACHE["repos"] = repos
             prs = []
             for p in db("SELECT repo FROM projects WHERE archived=0"):
+                if p["repo"].startswith("local:"): continue
                 for x in ghapi.sorne_prs(p["repo"]): x["repo"] = p["repo"]; prs.append(x)
             CACHE["prs"] = prs
             if n % 2 == 0: CACHE["status"] = status()
@@ -81,7 +88,7 @@ def refresh():
 def agent_id(model): return cloud.agent_id(HERE, model)
 def first_prompt(t, proj, text):
     paths = proj.get("paths") if proj.get("paths") is not None else CONF["paths"].get(t["repo"], CONF["default_paths"])
-    return prompts.first_prompt(t["repo"], proj["base"], t["branch"], paths or "", proj.get("check_cmd") or "", text)
+    return prompts.first_prompt(t["repo"], proj["base"], t["branch"], paths or "", proj.get("check_cmd") or "", text, local_path=proj.get("local_path"))
 AUDIT = "[AUDIT-ONLY MODE: do not write anything, do not commit, do not push, do not open or update a PR. Only read files and answer.]\n"
 def fmt_action(d, check=""):
     name = d.get("name") or d.get("type", "").split(".")[-1]; inp = d.get("input") or {}
@@ -101,7 +108,7 @@ def files_of(diff):
     return out
 def fetch_diff(tid):
     t = db("SELECT * FROM threads WHERE id=?", (tid,))[0]; p = db("SELECT base FROM projects WHERE repo=?", (t["repo"],))
-    if not t["branch"]: return
+    if not t["branch"] or str(t["repo"]).startswith("local:"): return
     for _ in range(3):
         try: d = ghapi.compare_diff(t["repo"], p[0]["base"] if p else "main", t["branch"])
         except Exception: d = ""
@@ -113,25 +120,68 @@ def turn(tid, text):
     db("UPDATE threads SET status='running' WHERE id=?", (tid,)); bump()
     try:
         c = client(); sid = t["session_id"]; prefix = AUDIT if t["mode"] == "audit" else ""
+        def _allowed_roots():
+            roots = []
+            if proj.get("local_path"): roots.append(proj["local_path"])
+            for um in db("SELECT text FROM messages WHERE thread=? AND kind='user'", (tid,)):
+                roots.extend(local_tools.extract_paths(um["text"]))
+            return roots
+        def _run_custom(eid, name, inp):
+            t_now = db("SELECT mode, diff FROM threads WHERE id=?", (tid,))[0]
+            msg(tid, "action", local_tools.format_label(name, inp))
+            out_txt, is_err, udiff = local_tools.execute(
+                name, inp, mode=t_now["mode"], roots=_allowed_roots(),
+                full_disk=bool(load_cfg().get("full_disk", False)), data_dir=HERE
+            )
+            if udiff:
+                merged = ((t_now.get("diff") or "").rstrip() + "\n" + udiff).lstrip()[:300000]
+                db("UPDATE threads SET diff=? WHERE id=?", (merged, tid)); bump()
+            c.beta.sessions.events.send(sid, events=[{
+                "type": "user.custom_tool_result",
+                "custom_tool_use_id": eid,
+                "content": [{"type": "text", "text": out_txt}],
+                "is_error": is_err,
+            }])
+            return out_txt, is_err
+
+        is_local_only = str(t["repo"]).startswith("local:")
         if not sid:
-            pat = keychain(cloud.PAT) or cloud.gh_token()
+            pat = None if is_local_only else (keychain(cloud.PAT) or cloud.gh_token())
             aid = agent_id(t["model"])
             eff = t.get("effort") if t.get("effort") in ("low", "medium", "high", "xhigh") else "medium"
+            cfg_file = "sorne-opus.json" if t["model"] == "opus" else "sorne-sonnet.json"
             mid = "claude-opus-5-5" if t["model"] == "opus" else "claude-sonnet-5-5"
             try:
                 cur_a = c.beta.agents.retrieve(aid)
-                c.beta.agents.update(aid, version=cur_a.version, model={"id": mid, "effort": eff})
+                desired = json.loads(open(os.path.join(RESDIR, "agents", cfg_file), encoding="utf-8").read())
+                existing_names = {getattr(tx, "name", None) for tx in (cur_a.tools or [])}
+                upd = {"model": {"id": mid, "effort": eff}}
+                if not local_tools.LOCAL_TOOL_NAMES.issubset(existing_names):
+                    upd["tools"] = desired["tools"]
+                    upd["system"] = desired["system"]
+                c.beta.agents.update(aid, version=cur_a.version, **upd)
             except Exception as e:
-                msg(tid, "system", f"Note: could not set effort={eff} ({str(e)[:120]})")
-            s = c.beta.sessions.create(agent=aid, environment_id=open(os.path.join(HERE, ".environment_id")).read().strip(),
-                vault_ids=[open(os.path.join(HERE, ".vault_id")).read().strip()], title=t["title"][:100],
+                msg(tid, "system", f"Note: could not sync agent config ({str(e)[:160]})")
+            sess_kw = dict(
+                agent=aid,
+                environment_id=open(os.path.join(HERE, ".environment_id")).read().strip(),
+                title=t["title"][:100],
                 budget={"type": "limit", "max_list_cost": {"amount": "1000", "currency": "USD"}},
-                resources=[{"type": "github_repository", "url": f"https://github.com/{t['repo']}", "authorization_token": pat, "checkout": {"type": "branch", "name": proj["base"]}}],
-                initial_events=[{"type": "user.message", "content": [{"type": "text", "text": prefix + first_prompt(t, proj, text)}]}])
+                initial_events=[{"type": "user.message", "content": [{"type": "text", "text": prefix + first_prompt(t, proj, text)}]}],
+            )
+            vp = os.path.join(HERE, ".vault_id")
+            if os.path.exists(vp):
+                sess_kw["vault_ids"] = [open(vp).read().strip()]
+            if not is_local_only and pat:
+                sess_kw["resources"] = [{"type": "github_repository", "url": f"https://github.com/{t['repo']}", "authorization_token": pat, "checkout": {"type": "branch", "name": proj["base"]}}]
+            s = c.beta.sessions.create(**sess_kw)
             sid = s.id; db("UPDATE threads SET session_id=? WHERE id=?", (sid, tid))
         else:
             c.beta.sessions.events.send(sid, events=[{"type": "user.message", "content": [{"type": "text", "text": prefix + text}]}])
+
         seen = {r["eid"] for r in db("SELECT eid FROM seen WHERE thread=?", (tid,))}; deadline = time.time() + 1800
+        pending_custom = {}   # eid -> (name, inp) when evaluated_permission is absent
+        answered_custom = set()
         for ev in c.beta.sessions.events.stream(sid):
             d = ev.model_dump(mode="json"); eid = d.get("id"); ty = d.get("type", "")
             if eid in seen: continue
@@ -142,6 +192,17 @@ def turn(tid, text):
                     msg(tid, "agent", txt)
                     m = re.findall(r"https://github\.com/\S+?/pull/\d+", txt)
                     if m: db("UPDATE threads SET pr=? WHERE id=?", (m[-1], tid))
+            elif ty == "agent.custom_tool_use":
+                name = d.get("name", ""); inp = d.get("input") or {}
+                ep = d.get("evaluated_permission")
+                ep_type = ep.get("type") if isinstance(ep, dict) else ep
+                if ep_type == "allow":
+                    _run_custom(eid, name, inp)
+                    answered_custom.add(eid)
+                elif ep_type == "deny":
+                    msg(tid, "action", f"⛔ Local tool denied by policy: {name}")
+                elif ep_type is None:
+                    pending_custom[eid] = (name, inp)
             elif ty in ("agent.tool_use", "agent.mcp_tool_use"): msg(tid, "action", fmt_action(d))
             elif ty in ("agent.tool_result", "agent.mcp_tool_result"):
                 s_ = json.dumps(d, ensure_ascii=False)
@@ -150,11 +211,28 @@ def turn(tid, text):
             elif ty == "session.usage":
                 try: db("UPDATE threads SET cost=MAX(cost,?) WHERE id=?", (int(d["usage"]["list_cost"]["amount"]), tid)); bump()
                 except Exception: pass
-            elif ty == "session.error": msg(tid, "system", "Session error: " + json.dumps(d.get("error", d), ensure_ascii=False)[:300])
+            elif ty == "session.error":
+                err_obj = d.get("error") or {}
+                if is_local_only and err_obj.get("type") == "mcp_authentication_failed_error": continue
+                msg(tid, "system", "Session error: " + json.dumps(err_obj or d, ensure_ascii=False)[:300])
             elif ty == "session.status_terminated": msg(tid, "system", "Session terminated"); break
             elif ty == "session.status_idle":
-                sr = (d.get("stop_reason") or {}).get("type")
-                if sr == "requires_action": msg(tid, "system", "The agent is waiting for confirmation of an action blocked by policy (e.g. merge). It is not executed automatically.")
+                sr = d.get("stop_reason") or {}
+                if sr.get("type") == "requires_action":
+                    ev_ids = list(sr.get("event_ids") or [])
+                    unresolved = []
+                    for rid in ev_ids:
+                        if rid in answered_custom:
+                            continue
+                        if rid in pending_custom:
+                            nm, ip = pending_custom.pop(rid)
+                            _run_custom(rid, nm, ip)
+                            answered_custom.add(rid)
+                        else:
+                            unresolved.append(rid)
+                    if not unresolved:
+                        continue  # all custom tool calls answered — keep streaming!
+                    msg(tid, "system", "The agent is waiting for confirmation of an action blocked by policy (e.g. merge). It is not executed automatically.")
                 break
             if time.time() > deadline: msg(tid, "system", "Turn timed out (30 min)"); break
     except Exception as e: msg(tid, "system", f"Error: {str(e)[:300]}")
@@ -188,7 +266,7 @@ SETUP = {"busy": False, "progress": [], "error": None}
 def setup_status():
     pat = keychain(cloud.PAT) or ""
     return {"key": bool(keychain(cloud.KEY)), "pat": "fine" if pat.startswith("github_pat_") else ("broad" if pat else "none"), "pin": bool(keychain(cloud.PIN)),
-            "ready": True if DEMO else cloud.cloud_ready(HERE), "busy": SETUP["busy"], "progress": SETUP["progress"][-6:], "error": SETUP["error"], "platform": sys.platform}
+            "ready": True if DEMO else cloud.cloud_ready(HERE), "busy": SETUP["busy"], "progress": SETUP["progress"][-6:], "error": SETUP["error"], "platform": sys.platform, "full_disk": bool(load_cfg().get("full_disk", False))}
 def run_setup(key, pat, pin):
     SETUP.update(busy=True, progress=[], error=None); bump()
     try:
@@ -279,6 +357,12 @@ class H(BaseHTTPRequestHandler):
         if P in ("/api/setup", "/api/pick-folder", "/api/quit") and self.remote(): return self.js({"error": "Only available on this computer, not over the remote link"}, 403)
         if P == "/api/quit" and not self.remote(): self.js({"ok": 1}); threading.Timer(0.3, lambda: os._exit(0)).start(); return
         if P == "/api/pick-folder": return self.js({"path": pick_folder()})
+        if P == "/api/config":
+            cfg = load_cfg()
+            if g("full_disk") in ("0", "1"):
+                cfg["full_disk"] = g("full_disk") == "1"
+                save_cfg(cfg); bump()
+            return self.js({"ok": 1, "full_disk": bool(cfg.get("full_disk", False))})
         if P == "/api/setup":
             if SETUP["busy"]: return self.js({"error": "Setup is already running"}, 409)
             key, pat, pin = g("key").strip(), g("pat").strip(), g("pin").strip()
@@ -329,7 +413,9 @@ class H(BaseHTTPRequestHandler):
             url = run("git", "-C", path, "remote", "get-url", "origin").stdout.strip()
             m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
             repo = m.group(1) if m else g("repo")
-            if not repo or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo): return self.js({"need_repo": True, "path": path, "error": "This folder has no GitHub origin remote — pick a repository manually"}, 200)
+            if g("local_only") == "1":
+                repo = "local:" + (re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(path)).strip("-") or "folder")
+            elif not repo or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo): return self.js({"need_repo": True, "path": path, "error": "This folder has no GitHub origin remote — connect it as local-only or pick a repository"}, 200)
             existed = bool(db("SELECT 1 FROM projects WHERE repo=?", (repo,)))
             db("INSERT OR IGNORE INTO projects(repo) VALUES(?)", (repo,)); db("UPDATE projects SET local_path=?, archived=0 WHERE repo=?", (path, repo)); bump()
             return self.js({"ok": 1, "repo": repo, "existed": existed})
