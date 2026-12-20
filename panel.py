@@ -32,10 +32,10 @@ LOCK = threading.RLock(); VER = [0]
 CONN = sqlite3.connect(os.path.join(HERE, "threads.db"), check_same_thread=False); CONN.row_factory = sqlite3.Row
 CONN.executescript("""CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, base TEXT DEFAULT 'main', local_path TEXT, paths TEXT, archived INTEGER DEFAULT 0, check_cmd TEXT);
 CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, repo TEXT, title TEXT, session_id TEXT, branch TEXT, pr TEXT DEFAULT '', mode TEXT DEFAULT 'turbo', model TEXT DEFAULT 'sonnet',
- cost INTEGER DEFAULT 0, status TEXT DEFAULT 'idle', diff TEXT DEFAULT '', created REAL, updated REAL, archived INTEGER DEFAULT 0);
+ cost INTEGER DEFAULT 0, status TEXT DEFAULT 'idle', diff TEXT DEFAULT '', created REAL, updated REAL, archived INTEGER DEFAULT 0, effort TEXT DEFAULT 'medium');
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT, kind TEXT, text TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS seen(thread TEXT, eid TEXT, PRIMARY KEY(thread, eid));""")
-for tbl, col in (("projects", "archived INTEGER DEFAULT 0"), ("threads", "archived INTEGER DEFAULT 0"), ("projects", "check_cmd TEXT")):
+for tbl, col in (("projects", "archived INTEGER DEFAULT 0"), ("threads", "archived INTEGER DEFAULT 0"), ("projects", "check_cmd TEXT"), ("threads", "effort TEXT DEFAULT 'medium'")):
     try: CONN.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}"); CONN.commit()
     except sqlite3.OperationalError: pass
 def db(sql, args=()):
@@ -115,7 +115,15 @@ def turn(tid, text):
         c = client(); sid = t["session_id"]; prefix = AUDIT if t["mode"] == "audit" else ""
         if not sid:
             pat = keychain(cloud.PAT) or cloud.gh_token()
-            s = c.beta.sessions.create(agent=agent_id(t["model"]), environment_id=open(os.path.join(HERE, ".environment_id")).read().strip(),
+            aid = agent_id(t["model"])
+            eff = t.get("effort") if t.get("effort") in ("low", "medium", "high", "xhigh") else "medium"
+            mid = "claude-opus-5-5" if t["model"] == "opus" else "claude-sonnet-5-5"
+            try:
+                cur_a = c.beta.agents.retrieve(aid)
+                c.beta.agents.update(aid, version=cur_a.version, model={"id": mid, "effort": eff})
+            except Exception as e:
+                msg(tid, "system", f"Note: could not set effort={eff} ({str(e)[:120]})")
+            s = c.beta.sessions.create(agent=aid, environment_id=open(os.path.join(HERE, ".environment_id")).read().strip(),
                 vault_ids=[open(os.path.join(HERE, ".vault_id")).read().strip()], title=t["title"][:100],
                 budget={"type": "limit", "max_list_cost": {"amount": "1000", "currency": "USD"}},
                 resources=[{"type": "github_repository", "url": f"https://github.com/{t['repo']}", "authorization_token": pat, "checkout": {"type": "branch", "name": proj["base"]}}],
@@ -236,7 +244,7 @@ class H(BaseHTTPRequestHandler):
         if not self.authed(): return self.pin_page("Remote access: enter your PIN" if get_pin() else "No PIN set on the Mac (run sorne-setup-tailscale) — remote access is closed")
         u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
         if u.path == "/api/bootstrap":
-            return self.js({"projects": db("SELECT * FROM projects"), "threads": db("SELECT id,repo,title,branch,pr,status,cost,mode,model,updated,archived FROM threads ORDER BY updated DESC"),
+            return self.js({"projects": db("SELECT * FROM projects"), "threads": db("SELECT id,repo,title,branch,pr,status,cost,mode,model,effort,updated,archived FROM threads ORDER BY updated DESC"),
                             "prs": CACHE["prs"], "status": CACHE["status"], "repos": CACHE["repos"], "qr": os.path.exists(os.path.join(HERE, "qr.svg"))})
         if u.path == "/api/thread":
             r = db("SELECT * FROM threads WHERE id=?", (q.get("id", [""])[0],))
@@ -246,7 +254,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/setup-status": return self.js(setup_status())
         if u.path == "/qr.svg":
             p = os.path.join(HERE, "qr.svg"); return self.out(open(p, "rb").read(), ct="image/svg+xml") if os.path.exists(p) else self.out("", 404)
-        if u.path == "/manifest.json": return self.js({"name": "Narrative", "short_name": "Narrative", "start_url": "/", "display": "standalone", "background_color": "#0d0e11", "theme_color": "#0d0e11"})
+        if u.path == "/manifest.json": return self.js({"name": "Sorne", "short_name": "Sorne", "start_url": "/", "display": "standalone", "background_color": "#0d0e11", "theme_color": "#0d0e11"})
         if u.path == "/events":
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-cache"); self.end_headers(); last = -1
             try:
@@ -334,7 +342,7 @@ class H(BaseHTTPRequestHandler):
             db("UPDATE projects SET local_path=? WHERE repo=?", (os.path.expanduser(g("path")) or None, g("repo"))); bump(); return self.js({"ok": 1})
         if P == "/api/new":
             if not db("SELECT 1 FROM projects WHERE repo=?", (g("repo"),)): return self.js({"error": "no project"}, 400)
-            i = secrets.token_hex(4); db("INSERT INTO threads(id,repo,title,created,updated,model) VALUES(?,?,?,?,?,?)", (i, g("repo"), "New chat", time.time(), time.time(), g("model") or "sonnet")); bump(); return self.js({"id": i})
+            eff = g("effort") if g("effort") in ("low", "medium", "high", "xhigh") else "medium"; i = secrets.token_hex(4); db("INSERT INTO threads(id,repo,title,created,updated,model,effort) VALUES(?,?,?,?,?,?,?)", (i, g("repo"), "New chat", time.time(), time.time(), g("model") or "sonnet", eff)); bump(); return self.js({"id": i})
         if not th: return self.js({"error": "no thread"}, 404)
         if P == "/api/send":
             text = g("text").strip()
@@ -343,6 +351,7 @@ class H(BaseHTTPRequestHandler):
             if g("mode") in ("turbo", "audit"): db("UPDATE threads SET mode=? WHERE id=?", (g("mode"), tid))
             if not th["session_id"]:
                 if g("model") in ("sonnet", "opus"): db("UPDATE threads SET model=? WHERE id=?", (g("model"), tid))
+                if g("effort") in ("low", "medium", "high", "xhigh"): db("UPDATE threads SET effort=? WHERE id=?", (g("effort"), tid))
                 db("UPDATE threads SET title=?, branch=? WHERE id=?", (text[:60], f"sorne/{slugify(text)}-{secrets.token_hex(3)}", tid))
             db("UPDATE threads SET status='running', archived=0 WHERE id=?", (tid,)); msg(tid, "user", text)
             threading.Thread(target=turn, args=(tid, text), daemon=True).start(); return self.js({"ok": 1})
