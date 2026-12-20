@@ -74,6 +74,6 @@ class LocalTools(unittest.TestCase):
             self.assertTrue(err); self.assertIn("Blocked secret", out)
     def test_extract_paths(self):
         import local_tools as lt
-        self.assertIn("/Users/alice/export_biznes", lt.extract_paths("Check /Users/alice/export_biznes please."))
+        self.assertIn("/Users/alice/my-project", lt.extract_paths("Check /Users/alice/my-project please."))
         self.assertIn("C:\\Users\\alice\\game", lt.extract_paths("Look at C:\\Users\\alice\\game"))
 if __name__ == "__main__": unittest.main()

@@ -227,7 +227,11 @@ def execute(name, inp, *, mode="turbo", roots=(), full_disk=False, data_dir=None
             matches = []
             for hit in _glob.iglob(str(root / pat), recursive=True):
                 hp = pathlib.Path(hit)
-                if any(part in IGNORE_DIRS for part in hp.parts):
+                try:
+                    rel_parts = hp.relative_to(root).parts
+                except ValueError:
+                    rel_parts = hp.parts
+                if any(part in IGNORE_DIRS for part in rel_parts):
                     continue
                 if _is_secret(hp, data_dir):
                     continue
